@@ -1,0 +1,19 @@
+<h2>Your Files</h2>
+
+<ul>
+
+{% for file in files %}
+
+    <li>
+
+        {{ file }}
+
+        <a href="{{ url_for('verify_password', filename=file) }}">
+            Download
+        </a>
+
+    </li>
+
+{% endfor %}
+
+</ul>

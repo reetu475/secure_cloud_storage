@@ -1,0 +1,6 @@
+flask
+firebase-admin
+pycryptodome
+flask_sqlalchemy
+flask_login
+bycrypt

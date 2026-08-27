@@ -1,0 +1,14 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Local secrets and generated runtime data
+firebase_key.json
+key.key
+instance/
+uploads
+*.db
+.env
+.env.*
+!.env.example

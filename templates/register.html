@@ -1,0 +1,32 @@
+<form method="POST">
+    <h1>Register page</h1>
+    <input name="username" placeholder="Username"><br><br>
+    <input type="text" name="phone" placeholder="Phone Number"><br><br>
+
+    <input id="password" name="password" type="password" placeholder="Login Password">
+    <button type="button" onclick="togglePassword('password', this)">👁️</button>
+    <br><br>
+
+    <input id="decrypt_password" name="decrypt_password" type="password" placeholder="Download Password">
+    <button type="button" onclick="togglePassword('decrypt_password', this)">👁️</button>
+    <br><br>
+
+    <input name="email" type="email" placeholder="Email" required><br><br>
+    <button type="submit">Register</button>
+    <a href="/login">Already have an account? Login</a>
+</form>
+
+<script>
+    function togglePassword(passwordId, icon) {
+        const passwordField = document.getElementById(passwordId);
+        if (!passwordField) return;
+
+        if (passwordField.type === 'password') {
+            passwordField.type = 'text';
+            icon.textContent = '🙈';
+        } else {
+            passwordField.type = 'password';
+            icon.textContent = '👁️';
+        }
+    }
+</script>

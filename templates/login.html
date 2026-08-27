@@ -1,0 +1,47 @@
+{% with messages = get_flashed_messages() %}
+
+    {% if messages %}
+
+        {% for message in messages %}
+
+            <p style="color: green;">
+                {{ message }}
+            </p>
+
+        {% endfor %}
+
+    {% endif %}
+
+{% endwith %}
+
+<h2>Login</h2>
+
+<form method="POST">
+
+    <input type="text" name="username" placeholder="Username">
+    <br><br>
+    <div class="password-field">
+        <input id="password" type="password" name="password" placeholder="Password">
+        <span class="password-toggle" onclick="togglePassword('password', this)">👁️</span>
+    </div>
+    <br><br>
+    <button type="submit">Login</button>
+    <p><a href="/forgot_password">Forgot password?</a></p>
+    <p>Don't have an account? <a href="/register">Register here</a></p>
+
+</form>
+
+<script>
+    function togglePassword(passwordId, icon) {
+        const passwordField = document.getElementById(passwordId);
+        if (!passwordField) return;
+
+        if (passwordField.type === 'password') {
+            passwordField.type = 'text';
+            icon.textContent = '🙈';
+        } else {
+            passwordField.type = 'password';
+            icon.textContent = '👁️';
+        }
+    }
+</script>
