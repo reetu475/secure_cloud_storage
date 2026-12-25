@@ -4,11 +4,16 @@ import os
 import random
 import uuid
 from datetime import datetime, timezone
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
-import firebase_admin
 import requests
-from firebase_admin import credentials, storage
+try:
+    import firebase_admin
+    from firebase_admin import credentials, storage
+except ImportError:
+    firebase_admin = None
+    credentials = None
+    storage = None
 from flask import (
     Flask,
     Response,
@@ -77,21 +82,36 @@ FIREBASE_BUCKET = os.getenv(
     "FIREBASE_STORAGE_BUCKET", "cloud-storage-783cd.firebasestorage.app"
 )
 
-app = Flask(__name__)
+app = Flask(__name__, template_folder=os.path.join(BASE_DIR, "templates"))
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "development-only-change-me")
 app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024  # 25 MB upload limit
 
+
+def _normalize_db_uri(uri):
+    """Normalize Postgres URIs for SQLAlchemy 2.0 + psycopg2."""
+    uri = (uri or "").strip().strip('"').strip("'")
+    if uri.startswith("postgres://"):
+        uri = "postgresql://" + uri[len("postgres://") :]
+    if uri.startswith("postgresql://"):
+        parts = urlsplit(uri)
+        # Drop channel_binding query param which can fail on older libpq builds
+        query = [
+            (k, v)
+            for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            if k.lower() != "channel_binding"
+        ]
+        uri = urlunsplit(parts._replace(query=urlencode(query)))
+    return uri
+
+
 # ---------------- DATABASE ----------------
 default_db_uri = "sqlite:////tmp/database.db" if IS_VERCEL else "sqlite:///database.db"
-db_uri = (
+db_uri = _normalize_db_uri(
     os.getenv("DATABASE_URI")
     or os.getenv("POSTGRES_URL")
     or os.getenv("DATABASE_URL")
     or default_db_uri
-).strip()
-# SQLAlchemy 2.0 requires postgresql:// instead of postgres://
-if db_uri.startswith("postgres://"):
-    db_uri = "postgresql://" + db_uri[len("postgres://") :]
+)
 
 app.config["SQLALCHEMY_DATABASE_URI"] = db_uri
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
@@ -100,8 +120,11 @@ if db_uri.startswith("postgresql://"):
 db.init_app(app)
 
 # ---------------- MAIL CONFIG ----------------
-app.config["MAIL_SERVER"] = os.getenv("MAIL_SERVER", "smtp.gmail.com")
-app.config["MAIL_PORT"] = int(os.getenv("MAIL_PORT", "587"))
+app.config["MAIL_SERVER"] = os.getenv("MAIL_SERVER", "smtp.gmail.com").strip() or "smtp.gmail.com"
+try:
+    app.config["MAIL_PORT"] = int(str(os.getenv("MAIL_PORT", "587")).strip() or "587")
+except ValueError:
+    app.config["MAIL_PORT"] = 587
 app.config["MAIL_USE_TLS"] = True
 app.config["MAIL_USERNAME"] = os.getenv("MAIL_USERNAME", "")
 app.config["MAIL_PASSWORD"] = os.getenv("MAIL_PASSWORD", "")
@@ -121,8 +144,10 @@ supabase_enabled = bool(
 # ---------------- FIREBASE CLOUD STORAGE ----------------
 bucket = None
 firebase_creds_json = os.getenv("FIREBASE_CREDENTIALS_JSON", "").strip()
-if os.getenv("USE_LOCAL_STORAGE", "0") != "1" and (
-    firebase_creds_json or os.path.exists(FIREBASE_KEY_PATH)
+if (
+    firebase_admin is not None
+    and os.getenv("USE_LOCAL_STORAGE", "0") != "1"
+    and (firebase_creds_json or os.path.exists(FIREBASE_KEY_PATH))
 ):
     try:
         if firebase_creds_json:
@@ -366,14 +391,34 @@ def get_file_access(user, file_record):
     return None, None, perm
 
 
+_db_initialized = False
+_db_init_error = None
+
+
 def bootstrap():
     """Initialize tables, migrate legacy columns, backfill keys, and ensure genesis block."""
-    with app.app_context():
-        db.create_all()
-        ensure_schema_migrations()
-        for existing_user in User.query.all():
-            ensure_user_keys(existing_user)
-        ensure_genesis_block()
+    global _db_initialized, _db_init_error
+    try:
+        with app.app_context():
+            db.create_all()
+            ensure_schema_migrations()
+            for existing_user in User.query.all():
+                ensure_user_keys(existing_user)
+            ensure_genesis_block()
+        _db_initialized = True
+        _db_init_error = None
+    except Exception as exc:
+        _db_initialized = False
+        _db_init_error = f"{type(exc).__name__}: {exc}"
+        print(f"[bootstrap] Initialization error: {_db_init_error}")
+
+
+@app.before_request
+def _ensure_bootstrapped():
+    if request.endpoint == "health_check":
+        return
+    if not _db_initialized:
+        bootstrap()
 
 
 @app.context_processor
@@ -1362,6 +1407,24 @@ def api_blockchain_verify():
 
     chain_valid, issues, _ = verify_blockchain()
     return jsonify({"valid": chain_valid, "total_blocks": Block.query.count(), "issues": issues})
+
+
+@app.route("/health")
+def health_check():
+    if not _db_initialized:
+        bootstrap()
+    return jsonify(
+        {
+            "ok": _db_initialized,
+            "db_backend": "postgresql" if db_uri.startswith("postgresql://") else "sqlite",
+            "storage_backend": _active_storage_mode(),
+            "mail_configured": bool(
+                app.config["MAIL_USERNAME"].strip()
+                and app.config["MAIL_PASSWORD"].strip()
+            ),
+            "error": _db_init_error,
+        }
+    ), (200 if _db_initialized else 500)
 
 
 @app.route("/logout")
