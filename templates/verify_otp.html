@@ -1,14 +1,22 @@
-<h2>Enter OTP</h2>
-
-<form method="POST">
-
-    <input type="text"
-           name="otp"
-           placeholder="Enter OTP"
-           required>
-
-    <button type="submit">
-        Verify OTP
-    </button>
-
-</form>
+{% extends "base.html" %}
+{% block title %}Verify OTP{% endblock %}
+{% block content %}
+<div class="auth-shell" style="margin-top:20px;">
+    <div class="card">
+        <h2>Enter One-Time Password</h2>
+        <p class="muted" style="margin-top:0;">
+            Step 2 of 2: Enter the 6-digit OTP to unlock your RSA private key, decrypt <strong>{{ file_record.filename }}</strong>, and verify its SHA-256 hash against the blockchain.
+        </p>
+        <form method="POST">
+            <div class="form-group">
+                <label for="otp">6-Digit OTP</label>
+                <input id="otp" type="text" name="otp" placeholder="Enter OTP" required autofocus>
+            </div>
+            <div class="actions-row">
+                <button type="submit" class="btn btn-success">Verify &amp; Decrypt Download</button>
+                <a href="{{ url_for('files') }}" class="btn btn-secondary">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

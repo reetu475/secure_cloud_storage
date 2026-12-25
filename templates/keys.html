@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Cryptographic Keys{% endblock %}
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>My Cryptographic Keys</h1>
+        <p>Public keys are used to encrypt file keys for you and verify your blockchain transaction signatures. Private keys remain strictly confidential on the server.</p>
+    </div>
+    <a href="{{ url_for('dashboard') }}" class="btn btn-secondary">Back to Dashboard</a>
+</div>
+
+<div class="grid grid-2">
+    <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <h2 style="margin:0;">RSA-2048 Public Key</h2>
+            <span class="badge badge-info">OAEP / SHA-256</span>
+        </div>
+        <p class="muted" style="margin-top:8px;">Used to lock symmetric file keys when you upload files or when another owner shares a file with you.</p>
+        <div style="margin-bottom:8px;">
+            <span class="muted">Fingerprint:</span> <code>{{ rsa_fingerprint }}</code>
+        </div>
+        <pre class="key-box">{{ user.rsa_public_key }}</pre>
+        <a href="{{ url_for('download_public_key', key_type='rsa') }}" class="btn btn-secondary btn-sm">Download RSA Public Key (.pem)</a>
+    </div>
+
+    <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <h2 style="margin:0;">ECDSA P-256 Public Key</h2>
+            <span class="badge badge-success">SECP256R1 / SHA-256</span>
+        </div>
+        <p class="muted" style="margin-top:8px;">Used by the blockchain verifier to prove that upload, share, request, approval, and download blocks were genuinely signed by you.</p>
+        <div style="margin-bottom:8px;">
+            <span class="muted">Fingerprint:</span> <code>{{ ecdsa_fingerprint }}</code>
+        </div>
+        <pre class="key-box">{{ user.ecdsa_public_key }}</pre>
+        <a href="{{ url_for('download_public_key', key_type='ecdsa') }}" class="btn btn-secondary btn-sm">Download ECDSA Public Key (.pem)</a>
+    </div>
+</div>
+{% endblock %}

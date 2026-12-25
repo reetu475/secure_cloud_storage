@@ -1,11 +1,14 @@
-<h2 style="color:green;">
-    File downloaded successfully!
-</h2>
-
-<p>
-    Check your Downloads folder.
-</p>
-
-<a href="/files">
-    Back to Files
-</a>
+{% extends "base.html" %}
+{% block title %}Download Successful{% endblock %}
+{% block content %}
+<div class="auth-shell" style="margin-top:20px;">
+    <div class="card" style="text-align:center;">
+        <h2 style="color:var(--success);">File Decrypted &amp; Downloaded</h2>
+        <p class="muted">Your file passed RSA-2048 decryption and SHA-256 blockchain integrity verification. The download has been recorded on the audit ledger.</p>
+        <div class="actions-row" style="justify-content:center; margin-top:16px;">
+            <a href="{{ url_for('files') }}" class="btn">Back to Files</a>
+            <a href="{{ url_for('blockchain_view') }}" class="btn btn-secondary">View Blockchain Log</a>
+        </div>
+    </div>
+</div>
+{% endblock %}

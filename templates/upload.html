@@ -1,6 +1,38 @@
-<h2>Upload File</h2>
+{% extends "base.html" %}
+{% block title %}Upload Encrypted File{% endblock %}
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Upload &amp; Encrypt File</h1>
+        <p>Your file is hashed (SHA-256) and encrypted with hybrid RSA-2048 before leaving the server for cloud storage.</p>
+    </div>
+    <a href="{{ url_for('files') }}" class="btn btn-secondary">Back to Files</a>
+</div>
 
-<form method="POST" enctype="multipart/form-data">
-    <input type="file" name="file">
-    <button type="submit">Upload</button>
-</form>
+<div class="grid grid-2">
+    <div class="card">
+        <h2>Select File</h2>
+        <form method="POST" enctype="multipart/form-data">
+            <div class="form-group">
+                <label for="file">File to Encrypt &amp; Upload (max 25 MB)</label>
+                <input id="file" type="file" name="file" required>
+            </div>
+            <p class="muted" style="margin-bottom:16px;">
+                Active Cloud Storage Backend: <span class="badge badge-info">{{ storage_mode }}</span>
+            </p>
+            <button type="submit" class="btn">Encrypt &amp; Upload to Cloud</button>
+        </form>
+    </div>
+
+    <div class="card">
+        <h2>Upload Pipeline</h2>
+        <ol style="margin:0; padding-left:18px; color:var(--muted); font-size:0.92rem;">
+            <li style="margin-bottom:8px;"><strong style="color:var(--text);">Compute SHA-256 Fingerprint</strong> of the original file contents for tamper detection.</li>
+            <li style="margin-bottom:8px;"><strong style="color:var(--text);">Generate Fresh File Key</strong> and encrypt the file payload (Fernet authenticated encryption).</li>
+            <li style="margin-bottom:8px;"><strong style="color:var(--text);">RSA-2048 Key Wrapping</strong> encrypts the file key with your personal RSA public key (OAEP-SHA256).</li>
+            <li style="margin-bottom:8px;"><strong style="color:var(--text);">Cloud Upload</strong> stores only ciphertext (<code>.enc</code>) — never plaintext.</li>
+            <li><strong style="color:var(--text);">Blockchain Transaction</strong> appends an ECDSA-signed <code>FILE_UPLOAD</code> block with the SHA-256 hash.</li>
+        </ol>
+    </div>
+</div>
+{% endblock %}

@@ -1,19 +1,149 @@
-<h2>Your Files</h2>
+{% extends "base.html" %}
+{% block title %}Files &amp; Sharing{% endblock %}
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Encrypted Files &amp; Permissions</h1>
+        <p>Manage your RSA-encrypted files, authorize recipients, and request keys for shared files.</p>
+    </div>
+    <div class="actions-row">
+        <a href="{{ url_for('upload') }}" class="btn">Upload New File</a>
+        <a href="{{ url_for('requests_page') }}" class="btn btn-secondary">Access Requests</a>
+    </div>
+</div>
 
-<ul>
+<div class="card">
+    <h2>My Uploaded Files ({{ my_files|length }})</h2>
+    {% if my_files %}
+        {% for f in my_files %}
+        <div style="border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:14px; background:#10192b;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px;">
+                <div>
+                    <div style="font-size:1.05rem; font-weight:700;">{{ f.filename }}</div>
+                    <div class="muted" style="margin-top:4px;">
+                        {{ f.file_size|format_bytes }} &bull;
+                        {{ f.created_at|short_time }} &bull;
+                        <span class="badge badge-info">{{ f.storage_backend }}</span>
+                    </div>
+                    <div style="margin-top:8px;">
+                        <span class="muted">SHA-256:</span> <code>{{ f.sha256_hash[:24] }}...</code>
+                    </div>
+                </div>
+                <div class="actions-row">
+                    <a href="{{ url_for('verify_password', file_id=f.id) }}" class="btn btn-sm">Download</a>
+                    <form method="POST" action="{{ url_for('verify_integrity', file_id=f.id) }}" style="margin:0;">
+                        <button type="submit" class="btn btn-secondary btn-sm">Verify Integrity</button>
+                    </form>
+                    <a href="{{ url_for('blockchain_view', filename=f.filename) }}" class="btn btn-secondary btn-sm">Audit History</a>
+                </div>
+            </div>
 
-{% for file in files %}
+            <hr style="border:none; border-top:1px solid var(--border); margin:14px 0;">
 
-    <li>
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+                <form method="POST" action="{{ url_for('share_file', file_id=f.id) }}" class="inline-form">
+                    <select name="shared_with" required style="width:auto; min-width:190px; padding:6px 10px; font-size:0.84rem;">
+                        <option value="">Share with user...</option>
+                        {% for u in other_users %}
+                            <option value="{{ u.username }}">{{ u.username }} ({{ u.email }})</option>
+                        {% endfor %}
+                    </select>
+                    <button type="submit" class="btn btn-success btn-sm">Grant Access</button>
+                </form>
 
-        {{ file }}
+                {% set perms = permissions_by_file.get(f.id, []) %}
+                {% if perms %}
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                        {% for p in perms %}
+                            <div style="display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border-radius:8px; background:#151f33; border:1px solid var(--border); font-size:0.8rem;">
+                                <strong>{{ p.shared_with }}</strong>
+                                {% if p.status == 'APPROVED' %}
+                                    <span class="badge badge-success">KEY ISSUED</span>
+                                {% elif p.status == 'KEY_REQUESTED' %}
+                                    <span class="badge badge-warning">KEY REQUESTED</span>
+                                {% elif p.status == 'AUTHORIZED' %}
+                                    <span class="badge badge-info">AUTHORIZED</span>
+                                {% else %}
+                                    <span class="badge badge-danger">REVOKED</span>
+                                {% endif %}
+                                {% if p.status != 'REVOKED' %}
+                                    <form method="POST" action="{{ url_for('revoke_access', perm_id=p.id) }}" style="margin:0;">
+                                        <button type="submit" class="btn btn-danger btn-sm" style="padding:2px 7px; font-size:0.72rem;">Revoke</button>
+                                    </form>
+                                {% endif %}
+                            </div>
+                        {% endfor %}
+                    </div>
+                {% else %}
+                    <span class="muted">Private — only you can decrypt this file.</span>
+                {% endif %}
+            </div>
+        </div>
+        {% endfor %}
+    {% else %}
+        <div class="empty">
+            <p>No encrypted files uploaded yet.</p>
+            <a href="{{ url_for('upload') }}" class="btn">Upload Your First File</a>
+        </div>
+    {% endif %}
+</div>
 
-        <a href="{{ url_for('verify_password', filename=file) }}">
-            Download
-        </a>
-
-    </li>
-
-{% endfor %}
-
-</ul>
+<div class="card">
+    <h2>Shared With Me ({{ shared_items|length }})</h2>
+    {% if shared_items %}
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Filename</th>
+                    <th>Owner</th>
+                    <th>SHA-256 Hash</th>
+                    <th>Permission Status</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in shared_items %}
+                {% set f = item.file %}
+                {% set p = item.permission %}
+                <tr>
+                    <td>
+                        <strong>{{ f.filename }}</strong>
+                        <div class="muted">{{ f.file_size|format_bytes }}</div>
+                    </td>
+                    <td>{{ f.owner_username }}</td>
+                    <td><code>{{ f.sha256_hash[:18] }}...</code></td>
+                    <td>
+                        {% if p.status == 'AUTHORIZED' %}
+                            <span class="badge badge-info">AUTHORIZED</span>
+                        {% elif p.status == 'KEY_REQUESTED' %}
+                            <span class="badge badge-warning">KEY REQUESTED</span>
+                        {% elif p.status == 'APPROVED' %}
+                            <span class="badge badge-success">KEY APPROVED</span>
+                        {% else %}
+                            <span class="badge badge-danger">REVOKED</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if p.status == 'AUTHORIZED' %}
+                            <form method="POST" action="{{ url_for('request_key', file_id=f.id) }}" style="margin:0;">
+                                <button type="submit" class="btn btn-warning btn-sm">Request Decryption Key</button>
+                            </form>
+                        {% elif p.status == 'KEY_REQUESTED' %}
+                            <span class="muted">Waiting for owner approval</span>
+                        {% elif p.status == 'APPROVED' %}
+                            <a href="{{ url_for('verify_password', file_id=f.id) }}" class="btn btn-success btn-sm">Decrypt &amp; Download</a>
+                        {% else %}
+                            <span class="muted">Access revoked by owner</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+        <div class="empty">No files have been shared with you yet.</div>
+    {% endif %}
+</div>
+{% endblock %}

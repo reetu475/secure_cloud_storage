@@ -1,6 +1,6 @@
-flask
-firebase-admin
-pycryptodome
-flask_sqlalchemy
-flask_login
-bycrypt
+Flask>=3.0
+Flask-SQLAlchemy>=3.1
+Flask-Mail>=0.10
+cryptography>=42.0
+firebase-admin>=6.0
+Werkzeug>=3.0

@@ -1,47 +1,43 @@
-{% with messages = get_flashed_messages() %}
-
-    {% if messages %}
-
-        {% for message in messages %}
-
-            <p style="color: green;">
-                {{ message }}
-            </p>
-
-        {% endfor %}
-
-    {% endif %}
-
-{% endwith %}
-
-<h2>Login</h2>
-
-<form method="POST">
-
-    <input type="text" name="username" placeholder="Username">
-    <br><br>
-    <div class="password-field">
-        <input id="password" type="password" name="password" placeholder="Password">
-        <span class="password-toggle" onclick="togglePassword('password', this)">👁️</span>
+{% extends "base.html" %}
+{% block title %}Login{% endblock %}
+{% block shell %}
+<div class="auth-shell">
+    <div class="auth-brand">
+        <span class="brand-icon">V</span>
+        <h1>VaultChain</h1>
+        <p>Securing Cloud Data with RSA-2048 Encryption &amp; Blockchain</p>
     </div>
-    <br><br>
-    <button type="submit">Login</button>
-    <p><a href="/forgot_password">Forgot password?</a></p>
-    <p>Don't have an account? <a href="/register">Register here</a></p>
 
-</form>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+            <div class="flash-list">
+                {% for category, message in messages %}
+                    <div class="flash flash-{{ category if category in ['success', 'error', 'warning', 'info'] else 'info' }}">{{ message }}</div>
+                {% endfor %}
+            </div>
+        {% endif %}
+    {% endwith %}
 
-<script>
-    function togglePassword(passwordId, icon) {
-        const passwordField = document.getElementById(passwordId);
-        if (!passwordField) return;
-
-        if (passwordField.type === 'password') {
-            passwordField.type = 'text';
-            icon.textContent = '🙈';
-        } else {
-            passwordField.type = 'password';
-            icon.textContent = '👁️';
-        }
-    }
-</script>
+    <div class="card">
+        <h2>Sign In</h2>
+        <form method="POST">
+            <div class="form-group">
+                <label for="username">Username</label>
+                <input id="username" type="text" name="username" placeholder="Enter username" required autofocus>
+            </div>
+            <div class="form-group">
+                <label for="password">Login Password</label>
+                <div class="password-wrap">
+                    <input id="password" type="password" name="password" placeholder="Enter password" required>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="togglePassword('password', this)">Show</button>
+                </div>
+            </div>
+            <button type="submit" class="btn" style="width:100%;">Login</button>
+        </form>
+        <div style="margin-top:16px; display:flex; justify-content:space-between; font-size:0.88rem;">
+            <a href="{{ url_for('forgot_password') }}">Forgot password?</a>
+            <a href="{{ url_for('register') }}">Create account</a>
+        </div>
+    </div>
+</div>
+{% endblock %}

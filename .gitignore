@@ -8,6 +8,7 @@ firebase_key.json
 key.key
 instance/
 uploads
+local_cloud_storage/
 *.db
 .env
 .env.*

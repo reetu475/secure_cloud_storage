@@ -1,324 +1,1309 @@
-from flask import Flask, render_template, request, redirect, session, url_for,send_file,flash,make_response
-from flask_sqlalchemy import SQLAlchemy
-from flask_mail import Mail, Message
+import io
+import json
+import os
 import random
-from twilio_helper import send_otp_sms
-from werkzeug.security import generate_password_hash, check_password_hash
-from werkzeug.utils import secure_filename
-from cryptography.fernet import Fernet
+import uuid
+from datetime import datetime, timezone
+
 import firebase_admin
 from firebase_admin import credentials, storage
-import os
+from flask import (
+    Flask,
+    Response,
+    flash,
+    jsonify,
+    make_response,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
+from flask_mail import Mail, Message
+from sqlalchemy import inspect, text
+from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.utils import secure_filename
 
-from twilio_helper import send_otp_sms
-print("DB path:", os.path.abspath("database.db"))
+from blockchain import (
+    add_block,
+    ensure_genesis_block,
+    get_recorded_file_hash,
+    verify_blockchain,
+)
+from crypto_utils import (
+    decrypt_file_with_rsa,
+    encrypt_file_with_rsa,
+    generate_ecdsa_keys,
+    generate_rsa_keys,
+    key_fingerprint,
+    rsa_decrypt_key,
+    rsa_encrypt_key,
+    sha256_hash,
+)
+from models import Block, FilePermission, FileRecord, User, db
+
+BASE_DIR = os.path.abspath(os.path.dirname(__file__))
+
+
+def _load_env_file(path):
+    """Load key=value pairs from a local .env file without extra dependencies."""
+    if not os.path.exists(path):
+        return
+    with open(path, "r", encoding="utf-8") as env_file:
+        for raw_line in env_file:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+
+
+_load_env_file(os.path.join(BASE_DIR, ".env"))
+
+IS_VERCEL = os.getenv("VERCEL") == "1"
+LOCAL_STORAGE_DIR = (
+    "/tmp/local_cloud_storage"
+    if IS_VERCEL
+    else os.path.join(BASE_DIR, "local_cloud_storage")
+)
+FIREBASE_KEY_PATH = os.path.join(BASE_DIR, "firebase_key.json")
+FIREBASE_BUCKET = os.getenv(
+    "FIREBASE_STORAGE_BUCKET", "cloud-storage-783cd.firebasestorage.app"
+)
+
 app = Flask(__name__)
-# ---------------- MAIL CONFIG ----------------
-
-app.config['MAIL_SERVER'] = 'smtp.gmail.com'
-
-app.config['MAIL_PORT'] = 587
-
-app.config['MAIL_USE_TLS'] = True
-
-app.config['MAIL_USERNAME'] = os.getenv('MAIL_USERNAME', '')
-app.config['MAIL_PASSWORD'] = os.getenv('MAIL_PASSWORD', '')
-
-mail = Mail(app)
-app.secret_key = os.getenv('FLASK_SECRET_KEY', 'development-only-change-me')
-#----------------/ route for home page ----------------
-@app.route('/')
-def home():
-    return redirect('/login')
+app.secret_key = os.getenv("FLASK_SECRET_KEY", "development-only-change-me")
+app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024  # 25 MB upload limit
 
 # ---------------- DATABASE ----------------
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///database.db'
-db = SQLAlchemy(app)
+default_db_uri = "sqlite:////tmp/database.db" if IS_VERCEL else "sqlite:///database.db"
+app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URI", default_db_uri)
+app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+db.init_app(app)
 
-# ---------------- USER MODEL ----------------
-class User(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    username = db.Column(db.String(100), unique=True)
-    phone=db.Column(db.String(20), unique=True)
-    password = db.Column(db.String(200))
-    decrypt_password = db.Column(db.String(200))
-    email=db.Column(db.String(100), unique=True)
+# ---------------- MAIL CONFIG ----------------
+app.config["MAIL_SERVER"] = os.getenv("MAIL_SERVER", "smtp.gmail.com")
+app.config["MAIL_PORT"] = int(os.getenv("MAIL_PORT", "587"))
+app.config["MAIL_USE_TLS"] = True
+app.config["MAIL_USERNAME"] = os.getenv("MAIL_USERNAME", "")
+app.config["MAIL_PASSWORD"] = os.getenv("MAIL_PASSWORD", "")
+mail = Mail(app)
 
-# ---------------- AES KEY ----------------
+# ---------------- FIREBASE CLOUD STORAGE ----------------
+bucket = None
+firebase_creds_json = os.getenv("FIREBASE_CREDENTIALS_JSON", "").strip()
+if os.getenv("USE_LOCAL_STORAGE", "0") != "1" and (
+    firebase_creds_json or os.path.exists(FIREBASE_KEY_PATH)
+):
+    try:
+        if firebase_creds_json:
+            cred = credentials.Certificate(json.loads(firebase_creds_json))
+        else:
+            cred = credentials.Certificate(FIREBASE_KEY_PATH)
+        if not firebase_admin._apps:
+            firebase_admin.initialize_app(cred, {"storageBucket": FIREBASE_BUCKET})
+        bucket = storage.bucket()
+    except Exception as exc:
+        print(f"[storage] Firebase initialization failed, using local fallback: {exc}")
+        bucket = None
 
-if not os.path.exists("key.key"):
 
-    key = Fernet.generate_key()
+# ---------------- SCHEMA MIGRATION & KEY HELPERS ----------------
 
-    with open("key.key", "wb") as key_file:
-        key_file.write(key)
+def ensure_schema_migrations():
+    """Safely add new columns to existing SQLite databases created before conversion."""
+    inspector = inspect(db.engine)
+    table_names = inspector.get_table_names()
 
-else:
-    with open("key.key", "rb") as key_file:
-        key = key_file.read()
+    migrations = {
+        "user": {
+            "rsa_public_key": "TEXT",
+            "rsa_private_key": "TEXT",
+            "ecdsa_public_key": "TEXT",
+            "ecdsa_private_key": "TEXT",
+        },
+        "file_record": {
+            "storage_backend": "VARCHAR(30) NOT NULL DEFAULT 'firebase'",
+            "file_size": "INTEGER NOT NULL DEFAULT 0",
+        },
+    }
 
-cipher = Fernet(key)
-#---------------encrypt and decrypt functions----------------
-def encrypt_file(data):
-    return cipher.encrypt(data)
-def decrypt_file(data):
-    return cipher.decrypt(data)
-# ---------------- FIREBASE SETUP ----------------
-cred = credentials.Certificate("firebase_key.json")
-firebase_admin.initialize_app(cred, {
-    'storageBucket': 'cloud-storage-783cd.firebasestorage.app'
-})
+    with db.engine.begin() as conn:
+        for table, columns in migrations.items():
+            if table not in table_names:
+                continue
+            existing = {col["name"] for col in inspector.get_columns(table)}
+            for col_name, col_type in columns.items():
+                if col_name not in existing:
+                    conn.execute(
+                        text(f'ALTER TABLE "{table}" ADD COLUMN "{col_name}" {col_type}')
+                    )
 
-bucket = storage.bucket()
 
-# ---------------- REGISTER ----------------
-@app.route('/register', methods=['GET', 'POST'])
+def ensure_user_keys(user):
+    """Ensure a user has both RSA-2048 and ECDSA P-256 key pairs."""
+    changed = False
+    if not user.rsa_public_key or not user.rsa_private_key:
+        user.rsa_public_key, user.rsa_private_key = generate_rsa_keys()
+        changed = True
+    if not user.ecdsa_public_key or not user.ecdsa_private_key:
+        user.ecdsa_public_key, user.ecdsa_private_key = generate_ecdsa_keys()
+        changed = True
+    if changed:
+        db.session.commit()
+    return user
+
+
+def is_hashed_password(value):
+    return bool(value) and (
+        value.startswith("scrypt:")
+        or value.startswith("pbkdf2:")
+        or value.startswith("argon2:")
+    )
+
+
+def verify_decrypt_password(user, entered_password):
+    """Verify a user's download password, upgrading legacy plaintext values cleanly."""
+    stored = user.decrypt_password or ""
+    if is_hashed_password(stored):
+        return check_password_hash(stored, entered_password)
+    if stored and entered_password == stored:
+        user.decrypt_password = generate_password_hash(entered_password)
+        db.session.commit()
+        return True
+    return False
+
+
+def get_current_user():
+    username = session.get("user")
+    if not username:
+        return None
+    user = User.query.filter_by(username=username).first()
+    if user:
+        ensure_user_keys(user)
+    return user
+
+
+# ---------------- STORAGE HELPERS ----------------
+
+def _safe_local_path(storage_path):
+    """Resolve a storage path inside LOCAL_STORAGE_DIR while preventing traversal."""
+    os.makedirs(LOCAL_STORAGE_DIR, exist_ok=True)
+    normalized = storage_path.replace("/", os.sep).replace("\\", os.sep)
+    full_path = os.path.abspath(os.path.join(LOCAL_STORAGE_DIR, normalized))
+    if not full_path.startswith(os.path.abspath(LOCAL_STORAGE_DIR) + os.sep):
+        raise ValueError("Invalid storage path")
+    return full_path
+
+
+def upload_encrypted_blob(storage_path, encrypted_bytes):
+    """Upload ciphertext to Firebase Cloud Storage, falling back to local storage if unavailable."""
+    if bucket is not None and os.getenv("USE_LOCAL_STORAGE", "0") != "1":
+        try:
+            blob = bucket.blob(storage_path)
+            blob.upload_from_string(
+                encrypted_bytes, content_type="application/octet-stream"
+            )
+            return "firebase"
+        except Exception as exc:
+            print(f"[storage] Firebase upload failed, saving locally instead: {exc}")
+
+    local_path = _safe_local_path(storage_path)
+    os.makedirs(os.path.dirname(local_path), exist_ok=True)
+    with open(local_path, "wb") as f:
+        f.write(encrypted_bytes)
+    return "local"
+
+
+def download_encrypted_blob(file_record):
+    """Download ciphertext from the backend where the FileRecord was stored."""
+    if file_record.storage_backend == "firebase" and bucket is not None:
+        blob = bucket.blob(file_record.storage_path)
+        return blob.download_as_bytes()
+
+    local_path = _safe_local_path(file_record.storage_path)
+    if not os.path.exists(local_path):
+        raise FileNotFoundError(
+            f"Encrypted file not found in local storage: {file_record.storage_path}"
+        )
+    with open(local_path, "rb") as f:
+        return f.read()
+
+
+# ---------------- NOTIFICATION HELPERS ----------------
+
+def send_email_safe(subject, recipient, body):
+    """Send an email if SMTP credentials are configured; return True if sent."""
+    if not recipient:
+        return False
+    mail_user = app.config["MAIL_USERNAME"].strip()
+    mail_pass = app.config["MAIL_PASSWORD"].strip()
+    placeholder_users = {"", "your-email@gmail.com"}
+    placeholder_passes = {"", "your-16-char-app-password"}
+    if mail_user in placeholder_users or mail_pass in placeholder_passes:
+        print(f"[mail-disabled] To: {recipient} | Subject: {subject}\n{body}")
+        return False
+    try:
+        msg = Message(subject, sender=mail_user, recipients=[recipient])
+        msg.body = body
+        mail.send(msg)
+        return True
+    except Exception as exc:
+        print(f"[mail-error] Failed to send email to {recipient}: {exc}")
+        return False
+
+
+def format_bytes(size):
+    size = float(size or 0)
+    for unit in ["B", "KB", "MB", "GB"]:
+        if size < 1024 or unit == "GB":
+            return f"{int(size)} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+
+
+def short_time(iso_str):
+    if not iso_str:
+        return ""
+    try:
+        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+        return dt.strftime("%Y-%m-%d %H:%M UTC")
+    except Exception:
+        return iso_str
+
+
+app.jinja_env.filters["format_bytes"] = format_bytes
+app.jinja_env.filters["short_time"] = short_time
+
+
+# ---------------- AUTHORIZATION HELPER ----------------
+
+def get_file_access(user, file_record):
+    """Return (role, encrypted_key_b64, permission) for user on file_record."""
+    if file_record.owner_username == user.username:
+        return "owner", file_record.encrypted_key, None
+
+    perm = FilePermission.query.filter_by(
+        file_id=file_record.id, shared_with=user.username
+    ).first()
+    if perm and perm.status == "APPROVED" and perm.encrypted_key:
+        return "recipient", perm.encrypted_key, perm
+
+    return None, None, perm
+
+
+def bootstrap():
+    """Initialize tables, migrate legacy columns, backfill keys, and ensure genesis block."""
+    with app.app_context():
+        db.create_all()
+        ensure_schema_migrations()
+        for existing_user in User.query.all():
+            ensure_user_keys(existing_user)
+        ensure_genesis_block()
+
+
+@app.context_processor
+def inject_nav_stats():
+    username = session.get("user")
+    if not username:
+        return {"nav_pending_requests": 0, "nav_user": None}
+    pending_count = FilePermission.query.filter_by(
+        owner_username=username, status="KEY_REQUESTED"
+    ).count()
+    return {"nav_pending_requests": pending_count, "nav_user": username}
+
+
+# ---------------- ROUTES ----------------
+
+@app.route("/")
+def home():
+    if "user" in session:
+        return redirect(url_for("dashboard"))
+    return redirect(url_for("login"))
+
+
+@app.route("/register", methods=["GET", "POST"])
 def register():
-    if request.method == 'POST':
-        username = request.form['username']
-        password = request.form['password']
-        decrypt_password = request.form['decrypt_password']
-        email = request.form['email']
-        phone = request.form['phone']
-        print(f"Email: {email}, Phone: {phone}")
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        decrypt_password = request.form.get("decrypt_password", "")
+        email = request.form.get("email", "").strip().lower()
+        phone = request.form.get("phone", "").strip()
 
-        existing = User.query.filter_by(username=username).first()
-        if existing:
-            return "User already exists"
+        if not username or not password or not decrypt_password or not email:
+            flash("Please fill in all required fields.", "error")
+            return render_template("register.html")
 
-        hashed = generate_password_hash(password)
-        new_user = User(username=username, password=hashed,decrypt_password=decrypt_password,email=email,phone=phone)
+        if User.query.filter_by(username=username).first():
+            flash("Username already exists.", "error")
+            return render_template("register.html")
+        if User.query.filter_by(email=email).first():
+            flash("Email is already registered.", "error")
+            return render_template("register.html")
+        if phone and User.query.filter_by(phone=phone).first():
+            flash("Phone number is already registered.", "error")
+            return render_template("register.html")
+
+        rsa_pub, rsa_priv = generate_rsa_keys()
+        ecdsa_pub, ecdsa_priv = generate_ecdsa_keys()
+
+        new_user = User(
+            username=username,
+            password=generate_password_hash(password),
+            decrypt_password=generate_password_hash(decrypt_password),
+            email=email,
+            phone=phone or None,
+            rsa_public_key=rsa_pub,
+            rsa_private_key=rsa_priv,
+            ecdsa_public_key=ecdsa_pub,
+            ecdsa_private_key=ecdsa_priv,
+        )
         db.session.add(new_user)
         db.session.commit()
 
-        return redirect('/login')
+        add_block(
+            action="USER_REGISTER",
+            actor=new_user.username,
+            filename="identity",
+            file_hash=sha256_hash(f"{new_user.username}:{rsa_pub}:{ecdsa_pub}"),
+            details=(
+                f"Generated RSA-2048 ({key_fingerprint(rsa_pub)}) & "
+                f"ECDSA-P256 ({key_fingerprint(ecdsa_pub)}) key pairs"
+            ),
+            signer_user=new_user,
+        )
 
-    return render_template('register.html')
+        flash(
+            "Account created with RSA-2048 & ECDSA key pairs! Please log in.",
+            "success",
+        )
+        return redirect(url_for("login"))
 
-# ---------------- LOGIN ----------------
-@app.route('/login', methods=['GET', 'POST'])
+    return render_template("register.html")
+
+
+@app.route("/login", methods=["GET", "POST"])
 def login():
-    if request.method == 'POST':
-        username = request.form['username']
-        password = request.form['password']
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
 
         user = User.query.filter_by(username=username).first()
-
         if user and check_password_hash(user.password, password):
-            session['user'] = username
-            return redirect('/dashboard')
+            ensure_user_keys(user)
+            session.clear()
+            session["user"] = user.username
+            return redirect(url_for("dashboard"))
 
-        return "Invalid Username or Password"
+        flash("Invalid username or password.", "error")
+        return render_template("login.html")
 
-    return render_template('login.html')
+    return render_template("login.html")
 
-# ---------------- FORGOT PASSWORD ----------------
-@app.route('/forgot_password', methods=['GET', 'POST'])
+
+@app.route("/forgot_password", methods=["GET", "POST"])
 def forgot_password():
-    if request.method == 'POST':
-        phone = request.form.get('phone')
-        user = User.query.filter_by(phone=phone).first()
+    if request.method == "POST":
+        email = request.form.get("email", "").strip().lower()
+        user = User.query.filter_by(email=email).first()
         if not user:
-            flash("Phone number not found", "error")
-            return render_template('forgot_password.html')
+            flash("Email address not found.", "error")
+            return render_template("forgot_password.html")
 
         otp = str(random.randint(100000, 999999))
-        session['reset_phone'] = user.phone
-        session['reset_otp'] = otp
-        send_otp_sms(user.phone, otp)
-        print(f"Generated OTP for {phone}: {otp}")  # Debugging line
-        return redirect('/verify_reset_otp')
-        phone = request.form['phone'].strip()
-        print(f"Received phone number: {phone}")  # Debugging line
-    return render_template('forgot_password.html')
+        session["reset_email"] = user.email
+        session["reset_otp"] = otp
 
-# ---------------- VERIFY RESET OTP ----------------
-@app.route('/verify_reset_otp', methods=['GET', 'POST'])
+        sent = send_email_safe(
+            "Your Password Reset OTP",
+            user.email,
+            (
+                f"Hello {user.username},\n\n"
+                f"Your OTP to reset your VaultChain login password is: {otp}\n\n"
+                f"If you did not request this reset, you can safely ignore this email.\n"
+            ),
+        )
+        if sent:
+            flash("Reset OTP sent to your registered email address.", "success")
+        else:
+            flash(
+                f"Email service not configured — Demo Reset OTP: {otp}",
+                "warning",
+            )
+        return redirect(url_for("verify_reset_otp"))
+
+    return render_template("forgot_password.html")
+
+
+@app.route("/verify_reset_otp", methods=["GET", "POST"])
 def verify_reset_otp():
-    if request.method == 'POST':
-        entered_otp = request.form['otp']
-        
-        if session.get('reset_otp') != entered_otp:
-            flash("Invalid OTP", "error")
-            return render_template('verify_reset_otp.html')
-        
-        flash("OTP verified. Enter your new password", "success")
-        return redirect('/reset_password')
-    
-    return render_template('verify_reset_otp.html')
+    if request.method == "POST":
+        entered_otp = request.form.get("otp", "").strip()
+        if session.get("reset_otp") != entered_otp:
+            flash("Invalid OTP. Please try again.", "error")
+            return render_template("verify_reset_otp.html")
 
-# ---------------- RESET PASSWORD ----------------
-@app.route('/reset_password', methods=['GET', 'POST'])
+        session["reset_otp_verified"] = True
+        flash("OTP verified. Enter your new password.", "success")
+        return redirect(url_for("reset_password"))
+
+    return render_template("verify_reset_otp.html")
+
+
+@app.route("/reset_password", methods=["GET", "POST"])
 def reset_password():
-    if request.method == 'POST':
-        new_password = request.form['new_password']
-        phone = session.get('reset_phone')
+    if not session.get("reset_email") or not session.get("reset_otp_verified"):
+        return redirect(url_for("forgot_password"))
 
-        if not phone:
-            return redirect('/forgot_password')
+    if request.method == "POST":
+        new_password = request.form.get("new_password", "")
+        if not new_password:
+            flash("Please enter a new password.", "error")
+            return render_template("reset_password.html")
 
-        user = User.query.filter_by(phone=phone).first()
+        user = User.query.filter_by(email=session.get("reset_email")).first()
         if not user:
-            return "User not found"
+            flash("User not found.", "error")
+            return redirect(url_for("forgot_password"))
 
         user.password = generate_password_hash(new_password)
         db.session.commit()
 
-        session.pop('reset_phone', None)
-        session.pop('reset_otp', None)
+        session.pop("reset_email", None)
+        session.pop("reset_otp", None)
+        session.pop("reset_otp_verified", None)
 
-        flash("Password reset successfully! Please login with your new password", "success")
-        return redirect('/login')
+        flash("Password reset successfully! Please log in.", "success")
+        return redirect(url_for("login"))
 
-    return render_template('reset_password.html')
+    return render_template("reset_password.html")
 
-# ---------------- DASHBOARD ----------------
-@app.route('/dashboard')
+
+@app.route("/dashboard")
 def dashboard():
-    if 'user' not in session:
-        return redirect('/login')
-    return render_template('dashboard.html', user=session['user'])
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
 
-# ---------------- UPLOAD ----------------
-@app.route('/upload', methods=['GET', 'POST'])
+    my_files_count = FileRecord.query.filter_by(owner_username=user.username).count()
+    shared_with_me_count = FilePermission.query.filter(
+        FilePermission.shared_with == user.username,
+        FilePermission.status != "REVOKED",
+    ).count()
+    pending_requests_count = FilePermission.query.filter_by(
+        owner_username=user.username, status="KEY_REQUESTED"
+    ).count()
+    total_blocks = Block.query.count()
+    chain_valid, chain_issues, _ = verify_blockchain()
+    recent_blocks = Block.query.order_by(Block.index.desc()).limit(6).all()
+
+    return render_template(
+        "dashboard.html",
+        user=user,
+        rsa_fingerprint=key_fingerprint(user.rsa_public_key),
+        ecdsa_fingerprint=key_fingerprint(user.ecdsa_public_key),
+        my_files_count=my_files_count,
+        shared_with_me_count=shared_with_me_count,
+        pending_requests_count=pending_requests_count,
+        total_blocks=total_blocks,
+        chain_valid=chain_valid,
+        chain_issues=chain_issues,
+        recent_blocks=recent_blocks,
+        storage_mode="Firebase Cloud Storage" if bucket else "Local Encrypted Storage",
+    )
+
+
+@app.route("/keys")
+def keys():
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
+
+    return render_template(
+        "keys.html",
+        user=user,
+        rsa_fingerprint=key_fingerprint(user.rsa_public_key),
+        ecdsa_fingerprint=key_fingerprint(user.ecdsa_public_key),
+    )
+
+
+@app.route("/keys/download/<key_type>")
+def download_public_key(key_type):
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
+
+    if key_type == "rsa":
+        pem = user.rsa_public_key
+        filename = f"{user.username}_rsa_public.pem"
+    elif key_type == "ecdsa":
+        pem = user.ecdsa_public_key
+        filename = f"{user.username}_ecdsa_public.pem"
+    else:
+        flash("Unknown key type.", "error")
+        return redirect(url_for("keys"))
+
+    return Response(
+        pem,
+        mimetype="application/x-pem-file",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.route("/upload", methods=["GET", "POST"])
 def upload():
-    if 'user' not in session:
-        return redirect('/login')
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
 
-    if request.method == 'POST':
-        file = request.files['file']
-        data = file.read()
-
-        encrypted = encrypt_file(data)
-
-        blob = bucket.blob(f"{session['user']}/{file.filename}.enc")
-        blob.upload_from_string(encrypted)
-        user = User.query.filter_by(username=session['user']).first()
-
-        msg = Message(
-            'File Uploaded Successfully',
-            sender=app.config['MAIL_USERNAME'],
-            recipients=[user.email])
-        msg.body = f'''
-            Hello {user.username},
-            Your file "{file.filename}" was uploaded securely to cloud storage.
-            Encryption: AES
-            Storage: Firebase Secure Cloud
-            Thank you for using Secure Cloud Storage System.'''
-        mail.send(msg)
-
-        flash("File uploaded securely!", "success")
-        return redirect('/login')
-
-
-    return render_template('upload.html')
-
-# ---------------- FILE LIST ----------------
-@app.route('/files')
-def files():
-    if 'user' not in session:
-        return redirect('/login')
-
-    blobs = bucket.list_blobs(prefix=session['user'] + "/")
-
-    file_list = []
-    for blob in blobs:
-        file_list.append(blob.name.split("/")[-1])
-
-    return render_template('files.html', files=file_list)
-    #------------------- PASSWORD VERIFICATION ----------------
-@app.route('/verify_password/<filename>', methods=['GET', 'POST'])
-def verify_password(filename):
-
-    if 'user' not in session:
-        return redirect('/login')
-
-    user = User.query.filter_by(username=session['user']).first()
-
-    if request.method == 'POST':
-
-        entered_password = request.form['decrypt_password']
-
-        if entered_password == user.decrypt_password:
-
-            otp = str(random.randint(100000, 999999))
-
-            session['otp'] = otp
-
-            session['download_file'] = filename
-
-            msg = Message(
-                'Your Download OTP',
-                sender=app.config['MAIL_USERNAME'],
-                recipients=[user.email]
+    if request.method == "POST":
+        file = request.files.get("file")
+        if not file or not file.filename:
+            flash("Please choose a file to upload.", "error")
+            return render_template(
+                "upload.html",
+                storage_mode="Firebase Cloud Storage" if bucket else "Local Encrypted Storage",
             )
 
-            msg.body = f'Your OTP is: {otp}'
+        raw_name = secure_filename(file.filename)
+        if not raw_name:
+            raw_name = f"file_{uuid.uuid4().hex[:8]}"
 
-            mail.send(msg)
+        data = file.read()
+        if not data:
+            flash("Cannot upload an empty file.", "error")
+            return render_template(
+                "upload.html",
+                storage_mode="Firebase Cloud Storage" if bucket else "Local Encrypted Storage",
+            )
 
-            return redirect('/verify_otp')
+        # Layer 1: SHA-256 integrity hash + Hybrid RSA-2048 Encryption
+        file_hash = sha256_hash(data)
+        encrypted_data, encrypted_key = encrypt_file_with_rsa(
+            data, user.rsa_public_key
+        )
 
-        return "Wrong Download Password"
+        unique_id = uuid.uuid4().hex[:10]
+        storage_path = f"{user.username}/{unique_id}_{raw_name}.enc"
+        backend = upload_encrypted_blob(storage_path, encrypted_data)
 
-    return render_template('verify_password.html', filename=filename)
-#--------------------- OTP VERIFICATION ----------------
-@app.route('/verify_otp', methods=['GET', 'POST'])
+        record = FileRecord(
+            owner_username=user.username,
+            filename=raw_name,
+            storage_path=storage_path,
+            storage_backend=backend,
+            file_size=len(data),
+            sha256_hash=file_hash,
+            encrypted_key=encrypted_key,
+        )
+        db.session.add(record)
+        db.session.commit()
+
+        # Layer 2: Record upload transaction on the ECDSA-signed blockchain
+        block = add_block(
+            action="FILE_UPLOAD",
+            actor=user.username,
+            filename=raw_name,
+            file_hash=file_hash,
+            details=(
+                f"Encrypted with hybrid RSA-2048/Fernet ({len(data)} bytes); "
+                f"stored on {backend}"
+            ),
+            signer_user=user,
+        )
+
+        send_email_safe(
+            "File Uploaded & Recorded on Blockchain",
+            user.email,
+            (
+                f"Hello {user.username},\n\n"
+                f'Your file "{raw_name}" was encrypted before upload and recorded on the blockchain.\n'
+                f"Encryption: Hybrid RSA-2048 (OAEP SHA-256) + Fernet\n"
+                f"Storage Backend: {backend}\n"
+                f"SHA-256 Hash: {file_hash}\n"
+                f"Blockchain Block: #{block.index} ({block.block_hash[:16]}...)\n"
+            ),
+        )
+
+        flash(
+            f'"{raw_name}" encrypted with RSA-2048, uploaded to {backend}, and recorded in Block #{block.index}.',
+            "success",
+        )
+        return redirect(url_for("files"))
+
+    return render_template(
+        "upload.html",
+        storage_mode="Firebase Cloud Storage" if bucket else "Local Encrypted Storage",
+    )
+
+
+@app.route("/files")
+def files():
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
+
+    my_files = (
+        FileRecord.query.filter_by(owner_username=user.username)
+        .order_by(FileRecord.id.desc())
+        .all()
+    )
+
+    permissions_by_file = {}
+    for record in my_files:
+        permissions_by_file[record.id] = (
+            FilePermission.query.filter_by(file_id=record.id)
+            .order_by(FilePermission.updated_at.desc())
+            .all()
+        )
+
+    shared_perms = (
+        FilePermission.query.filter_by(shared_with=user.username)
+        .order_by(FilePermission.updated_at.desc())
+        .all()
+    )
+    shared_items = []
+    for perm in shared_perms:
+        record = db.session.get(FileRecord, perm.file_id)
+        if record:
+            shared_items.append({"permission": perm, "file": record})
+
+    other_users = (
+        User.query.filter(User.username != user.username)
+        .order_by(User.username.asc())
+        .all()
+    )
+
+    return render_template(
+        "files.html",
+        user=user,
+        my_files=my_files,
+        permissions_by_file=permissions_by_file,
+        shared_items=shared_items,
+        other_users=other_users,
+    )
+
+
+@app.route("/share/<int:file_id>", methods=["POST"])
+def share_file(file_id):
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
+
+    file_record = db.session.get(FileRecord, file_id)
+    if not file_record or file_record.owner_username != user.username:
+        flash("You do not have permission to share this file.", "error")
+        return redirect(url_for("files"))
+
+    target_username = request.form.get("shared_with", "").strip()
+    if not target_username or target_username == user.username:
+        flash("Please choose a valid recipient user.", "error")
+        return redirect(url_for("files"))
+
+    target_user = User.query.filter_by(username=target_username).first()
+    if not target_user:
+        flash(f'User "{target_username}" was not found.', "error")
+        return redirect(url_for("files"))
+
+    ensure_user_keys(target_user)
+
+    perm = FilePermission.query.filter_by(
+        file_id=file_record.id, shared_with=target_username
+    ).first()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if perm:
+        if perm.status in ("AUTHORIZED", "KEY_REQUESTED", "APPROVED"):
+            flash(
+                f'"{target_username}" already has access ({perm.status}).',
+                "info",
+            )
+            return redirect(url_for("files"))
+        perm.status = "AUTHORIZED"
+        perm.encrypted_key = None
+        perm.updated_at = now_iso
+    else:
+        perm = FilePermission(
+            file_id=file_record.id,
+            owner_username=user.username,
+            shared_with=target_username,
+            status="AUTHORIZED",
+            updated_at=now_iso,
+        )
+        db.session.add(perm)
+
+    db.session.commit()
+
+    block = add_block(
+        action="ACCESS_GRANTED",
+        actor=user.username,
+        filename=file_record.filename,
+        file_hash=file_record.sha256_hash,
+        details=f"Authorized '{target_username}' to request decryption key",
+        signer_user=user,
+    )
+
+    flash(
+        f'Granted access to "{target_username}" for "{file_record.filename}" (Block #{block.index}).',
+        "success",
+    )
+    return redirect(url_for("files"))
+
+
+@app.route("/request_key/<int:file_id>", methods=["POST"])
+def request_key(file_id):
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
+
+    file_record = db.session.get(FileRecord, file_id)
+    if not file_record:
+        flash("File not found.", "error")
+        return redirect(url_for("files"))
+
+    perm = FilePermission.query.filter_by(
+        file_id=file_record.id, shared_with=user.username
+    ).first()
+    if not perm or perm.status == "REVOKED":
+        add_block(
+            action="DOWNLOAD_DENIED",
+            actor=user.username,
+            filename=file_record.filename,
+            file_hash=file_record.sha256_hash,
+            details="Unauthorized key request blocked",
+            signer_user=user,
+        )
+        flash("You are not authorized to request a key for this file.", "error")
+        return redirect(url_for("files"))
+
+    if perm.status == "APPROVED":
+        flash("Your decryption key is already approved and ready to use.", "info")
+        return redirect(url_for("files"))
+
+    if perm.status == "KEY_REQUESTED":
+        flash("Key request is already pending owner approval.", "info")
+        return redirect(url_for("files"))
+
+    perm.status = "KEY_REQUESTED"
+    perm.updated_at = datetime.now(timezone.utc).isoformat()
+    db.session.commit()
+
+    block = add_block(
+        action="KEY_REQUESTED",
+        actor=user.username,
+        filename=file_record.filename,
+        file_hash=file_record.sha256_hash,
+        details=f"Requested RSA-wrapped decryption key from owner '{file_record.owner_username}'",
+        signer_user=user,
+    )
+
+    owner = User.query.filter_by(username=file_record.owner_username).first()
+    if owner:
+        send_email_safe(
+            "Decryption Key Request Pending",
+            owner.email,
+            (
+                f"Hello {owner.username},\n\n"
+                f'User "{user.username}" requested the decryption key for "{file_record.filename}".\n'
+                f"Log in and visit Access Requests to approve or deny.\n"
+                f"Blockchain Block: #{block.index}\n"
+            ),
+        )
+
+    flash(
+        f'Decryption key requested for "{file_record.filename}" (Block #{block.index}). Waiting for owner approval.',
+        "success",
+    )
+    return redirect(url_for("files"))
+
+
+@app.route("/requests")
+def requests_page():
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
+
+    perms = (
+        FilePermission.query.filter_by(owner_username=user.username)
+        .order_by(FilePermission.updated_at.desc())
+        .all()
+    )
+    pending = []
+    history = []
+    for perm in perms:
+        record = db.session.get(FileRecord, perm.file_id)
+        if not record:
+            continue
+        item = {"permission": perm, "file": record}
+        if perm.status == "KEY_REQUESTED":
+            pending.append(item)
+        else:
+            history.append(item)
+
+    return render_template("requests.html", user=user, pending=pending, history=history)
+
+
+@app.route("/approve_key/<int:perm_id>", methods=["POST"])
+def approve_key(perm_id):
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
+
+    perm = db.session.get(FilePermission, perm_id)
+    if not perm or perm.owner_username != user.username:
+        flash("Permission record not found or unauthorized.", "error")
+        return redirect(url_for("requests_page"))
+
+    if perm.status not in ("KEY_REQUESTED", "AUTHORIZED"):
+        flash("This permission cannot be approved in its current state.", "error")
+        return redirect(url_for("requests_page"))
+
+    file_record = db.session.get(FileRecord, perm.file_id)
+    recipient = User.query.filter_by(username=perm.shared_with).first()
+    if not file_record or not recipient:
+        flash("Associated file or user not found.", "error")
+        return redirect(url_for("requests_page"))
+
+    ensure_user_keys(recipient)
+
+    # Re-wrap the file's symmetric key using recipient's RSA-2048 public key
+    raw_file_key = rsa_decrypt_key(file_record.encrypted_key, user.rsa_private_key)
+    recipient_encrypted_key = rsa_encrypt_key(raw_file_key, recipient.rsa_public_key)
+
+    perm.encrypted_key = recipient_encrypted_key
+    perm.status = "APPROVED"
+    perm.updated_at = datetime.now(timezone.utc).isoformat()
+    db.session.commit()
+
+    block = add_block(
+        action="KEY_APPROVED",
+        actor=user.username,
+        filename=file_record.filename,
+        file_hash=file_record.sha256_hash,
+        details=(
+            f"Re-encrypted file key with '{recipient.username}' RSA public key "
+            f"({key_fingerprint(recipient.rsa_public_key)})"
+        ),
+        signer_user=user,
+    )
+
+    send_email_safe(
+        "Decryption Key Approved",
+        recipient.email,
+        (
+            f"Hello {recipient.username},\n\n"
+            f'Owner "{user.username}" approved your decryption key for "{file_record.filename}".\n'
+            f"The file key has been securely encrypted with your RSA-2048 public key.\n"
+            f"Blockchain Block: #{block.index}\n"
+        ),
+    )
+
+    flash(
+        f'Issued RSA-encrypted decryption key to "{recipient.username}" for "{file_record.filename}" (Block #{block.index}).',
+        "success",
+    )
+    return redirect(url_for("requests_page"))
+
+
+@app.route("/revoke_access/<int:perm_id>", methods=["POST"])
+def revoke_access(perm_id):
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
+
+    perm = db.session.get(FilePermission, perm_id)
+    if not perm or perm.owner_username != user.username:
+        flash("Permission record not found or unauthorized.", "error")
+        return redirect(url_for("files"))
+
+    file_record = db.session.get(FileRecord, perm.file_id)
+    was_request = perm.status == "KEY_REQUESTED"
+    perm.status = "REVOKED"
+    perm.encrypted_key = None
+    perm.updated_at = datetime.now(timezone.utc).isoformat()
+    db.session.commit()
+
+    action = "KEY_DENIED" if was_request else "ACCESS_REVOKED"
+    details = (
+        f"Denied key request and revoked access for '{perm.shared_with}'"
+        if was_request
+        else f"Revoked file access and cleared RSA key for '{perm.shared_with}'"
+    )
+    block = add_block(
+        action=action,
+        actor=user.username,
+        filename=file_record.filename if file_record else "unknown",
+        file_hash=file_record.sha256_hash if file_record else sha256_hash("revoked"),
+        details=details,
+        signer_user=user,
+    )
+
+    flash(
+        f'Access revoked for "{perm.shared_with}" (Block #{block.index}).',
+        "warning",
+    )
+    return redirect(request.referrer or url_for("files"))
+
+
+@app.route("/verify_integrity/<int:file_id>", methods=["POST"])
+def verify_integrity(file_id):
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
+
+    file_record = db.session.get(FileRecord, file_id)
+    if not file_record:
+        flash("File not found.", "error")
+        return redirect(url_for("files"))
+
+    role, enc_key, _ = get_file_access(user, file_record)
+    if not role:
+        add_block(
+            action="DOWNLOAD_DENIED",
+            actor=user.username,
+            filename=file_record.filename,
+            file_hash=file_record.sha256_hash,
+            details="Unauthorized integrity check attempt blocked",
+            signer_user=user,
+        )
+        flash("Unauthorized access.", "error")
+        return redirect(url_for("files"))
+
+    try:
+        encrypted_data = download_encrypted_blob(file_record)
+        decrypted_data = decrypt_file_with_rsa(
+            encrypted_data, enc_key, user.rsa_private_key
+        )
+        actual_hash = sha256_hash(decrypted_data)
+        chain_hash = get_recorded_file_hash(
+            file_record.owner_username, file_record.filename
+        )
+        expected_hash = chain_hash or file_record.sha256_hash
+
+        if actual_hash == expected_hash and actual_hash == file_record.sha256_hash:
+            flash(
+                f'Integrity Verified for "{file_record.filename}"! SHA-256 matches blockchain record ({actual_hash[:16]}...).',
+                "success",
+            )
+        else:
+            block = add_block(
+                action="INTEGRITY_CHECK_FAILED",
+                actor=user.username,
+                filename=file_record.filename,
+                file_hash=actual_hash,
+                details=(
+                    f"Tampering detected! Expected {expected_hash[:12]}..., "
+                    f"got {actual_hash[:12]}..."
+                ),
+                signer_user=user,
+            )
+            flash(
+                f'WARNING: "{file_record.filename}" failed integrity verification! Recorded in Block #{block.index}.',
+                "error",
+            )
+    except Exception as exc:
+        block = add_block(
+            action="INTEGRITY_CHECK_FAILED",
+            actor=user.username,
+            filename=file_record.filename,
+            file_hash=file_record.sha256_hash,
+            details=f"Decryption/storage error during integrity check: {exc}",
+            signer_user=user,
+        )
+        flash(
+            f'Integrity check failed due to decryption or storage error (logged in Block #{block.index}).',
+            "error",
+        )
+
+    return redirect(url_for("files"))
+
+
+@app.route("/verify_password/<int:file_id>", methods=["GET", "POST"])
+def verify_password(file_id):
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
+
+    file_record = db.session.get(FileRecord, file_id)
+    if not file_record:
+        flash("File not found.", "error")
+        return redirect(url_for("files"))
+
+    role, _, perm = get_file_access(user, file_record)
+    if not role:
+        add_block(
+            action="DOWNLOAD_DENIED",
+            actor=user.username,
+            filename=file_record.filename,
+            file_hash=file_record.sha256_hash,
+            details=(
+                f"Blocked unauthorized download attempt (status: {perm.status if perm else 'NO_PERMISSION'})"
+            ),
+            signer_user=user,
+        )
+        flash(
+            "Access denied. You need owner approval and an RSA decryption key before downloading.",
+            "error",
+        )
+        return redirect(url_for("files")), 403
+
+    if request.method == "POST":
+        entered_password = request.form.get("decrypt_password", "")
+        if verify_decrypt_password(user, entered_password):
+            otp = str(random.randint(100000, 999999))
+            session["otp"] = otp
+            session["download_file_id"] = file_record.id
+
+            sent = send_email_safe(
+                "Your Secure Download OTP",
+                user.email,
+                (
+                    f"Hello {user.username},\n\n"
+                    f'Your OTP to decrypt and download "{file_record.filename}" is: {otp}\n'
+                ),
+            )
+            if sent:
+                flash("Download password verified. OTP sent to your email.", "success")
+            else:
+                flash(
+                    f"Email not configured — Demo Download OTP: {otp}",
+                    "warning",
+                )
+            return redirect(url_for("verify_otp"))
+
+        flash("Wrong download password.", "error")
+        return render_template("verify_password.html", file_record=file_record, role=role)
+
+    return render_template("verify_password.html", file_record=file_record, role=role)
+
+
+@app.route("/verify_otp", methods=["GET", "POST"])
 def verify_otp():
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
 
-    if request.method == 'POST':
+    file_id = session.get("download_file_id")
+    expected_otp = session.get("otp")
+    if not file_id or not expected_otp:
+        flash("Download session expired. Please verify your password again.", "error")
+        return redirect(url_for("files"))
 
-        entered_otp = request.form['otp']
+    file_record = db.session.get(FileRecord, file_id)
+    if not file_record:
+        flash("File not found.", "error")
+        return redirect(url_for("files"))
 
-        if entered_otp == session['otp']:
+    if request.method == "POST":
+        entered_otp = request.form.get("otp", "").strip()
+        if entered_otp != expected_otp:
+            flash("Invalid OTP. Please try again.", "error")
+            return render_template("verify_otp.html", file_record=file_record)
 
-            filename = session['download_file']
+        # Re-check authorization in case permission was revoked mid-flow
+        role, enc_key, _ = get_file_access(user, file_record)
+        if not role:
+            session.pop("otp", None)
+            session.pop("download_file_id", None)
+            add_block(
+                action="DOWNLOAD_DENIED",
+                actor=user.username,
+                filename=file_record.filename,
+                file_hash=file_record.sha256_hash,
+                details="Permission revoked before OTP completion",
+                signer_user=user,
+            )
+            flash("Access revoked before download could complete.", "error")
+            return redirect(url_for("files"))
 
-            blob = bucket.blob(f"{session['user']}/{filename}")
+        # Clear single-use OTP immediately
+        session.pop("otp", None)
+        session.pop("download_file_id", None)
 
-            encrypted_data = blob.download_as_bytes()
+        try:
+            encrypted_data = download_encrypted_blob(file_record)
+            decrypted_data = decrypt_file_with_rsa(
+                encrypted_data, enc_key, user.rsa_private_key
+            )
+        except Exception as exc:
+            add_block(
+                action="INTEGRITY_CHECK_FAILED",
+                actor=user.username,
+                filename=file_record.filename,
+                file_hash=file_record.sha256_hash,
+                details=f"RSA decryption or cloud retrieval failed: {exc}",
+                signer_user=user,
+            )
+            flash(
+                "Decryption failed — the encrypted file or key may be corrupted or tampered with.",
+                "error",
+            )
+            return redirect(url_for("files"))
 
-            decrypted_data = decrypt_file(encrypted_data)
-            user = User.query.filter_by(username=session['user']).first()
-            msg = Message(
-                'File Downloaded Successfully',
-                sender=app.config['MAIL_USERNAME'],
-                recipients=[user.email])
+        actual_hash = sha256_hash(decrypted_data)
+        chain_hash = get_recorded_file_hash(
+            file_record.owner_username, file_record.filename
+        )
+        expected_hash = chain_hash or file_record.sha256_hash
 
-            msg.body = f'''
-                Hello {user.username},
-                Your file "{filename.replace('.enc', '')}" was successfully and securely downloaded.
-                Security Verification:
-                    ✔ Download Password Verified
-                    ✔ OTP Authentication Verified
-                    ✔ AES Decryption Successful
-                Thank you for using Secure Cloud Storage System.'''
-            mail.send(msg)
+        if actual_hash != expected_hash or actual_hash != file_record.sha256_hash:
+            block = add_block(
+                action="INTEGRITY_CHECK_FAILED",
+                actor=user.username,
+                filename=file_record.filename,
+                file_hash=actual_hash,
+                details=(
+                    f"Download aborted! SHA-256 mismatch: expected {expected_hash[:12]}..., "
+                    f"got {actual_hash[:12]}..."
+                ),
+                signer_user=user,
+            )
+            flash(
+                f'SECURITY ALERT: File integrity mismatch! Download blocked and logged in Block #{block.index}.',
+                "error",
+            )
+            return redirect(url_for("files"))
 
-            import io
-            response = make_response(send_file(
+        block = add_block(
+            action="FILE_DOWNLOAD",
+            actor=user.username,
+            filename=file_record.filename,
+            file_hash=actual_hash,
+            details=(
+                f"Downloaded as {role}; RSA-2048 decrypted & SHA-256 verified "
+                f"against blockchain"
+            ),
+            signer_user=user,
+        )
+
+        send_email_safe(
+            "File Downloaded & Verified",
+            user.email,
+            (
+                f"Hello {user.username},\n\n"
+                f'The file "{file_record.filename}" was securely decrypted and downloaded.\n'
+                f"Security Verification:\n"
+                f"  - Download Password Verified\n"
+                f"  - OTP Authentication Verified\n"
+                f"  - RSA-2048 Key Decryption Successful\n"
+                f"  - SHA-256 Blockchain Integrity Verified ({actual_hash[:16]}...)\n"
+                f"  - Logged in Blockchain Block #{block.index}\n"
+            ),
+        )
+
+        response = make_response(
+            send_file(
                 io.BytesIO(decrypted_data),
-                download_name=filename.replace('.enc', ''),
-                as_attachment=True
-            ))
+                download_name=file_record.filename,
+                as_attachment=True,
+            )
+        )
+        return response
 
-            response.headers["Refresh"] = "2;url=/download_success"
-            return response
+    return render_template("verify_otp.html", file_record=file_record)
 
-    return render_template('verify_otp.html')
-#-------------------Download sucess ------------
-@app.route('/download_success')
+
+@app.route("/download_success")
 def download_success():
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
     return render_template("download_success.html")
-# ---------------- LOGOUT ----------------
-@app.route('/logout')
+
+
+@app.route("/blockchain")
+def blockchain_view():
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login"))
+
+    chain_valid, issues, block_checks = verify_blockchain()
+    query = Block.query
+
+    action_filter = request.args.get("action", "").strip()
+    filename_filter = request.args.get("filename", "").strip()
+    actor_filter = request.args.get("actor", "").strip()
+
+    if action_filter:
+        query = query.filter_by(action=action_filter)
+    if filename_filter:
+        query = query.filter(Block.filename.ilike(f"%{filename_filter}%"))
+    if actor_filter:
+        query = query.filter(Block.actor.ilike(f"%{actor_filter}%"))
+
+    blocks = query.order_by(Block.index.desc()).all()
+    all_actions = sorted({row[0] for row in db.session.query(Block.action).distinct().all()})
+
+    return render_template(
+        "blockchain.html",
+        user=user,
+        blocks=blocks,
+        total_blocks=Block.query.count(),
+        chain_valid=chain_valid,
+        issues=issues,
+        block_checks=block_checks,
+        all_actions=all_actions,
+        action_filter=action_filter,
+        filename_filter=filename_filter,
+        actor_filter=actor_filter,
+    )
+
+
+@app.route("/api/blockchain")
+def api_blockchain():
+    if "user" not in session:
+        return jsonify({"error": "Authentication required"}), 401
+
+    chain_valid, issues, block_checks = verify_blockchain()
+    blocks = Block.query.order_by(Block.index.asc()).all()
+    return jsonify(
+        {
+            "valid": chain_valid,
+            "length": len(blocks),
+            "issues": issues,
+            "chain": [
+                {
+                    "index": b.index,
+                    "timestamp": b.timestamp,
+                    "action": b.action,
+                    "actor": b.actor,
+                    "filename": b.filename,
+                    "file_hash": b.file_hash,
+                    "details": b.details,
+                    "signature": b.signature,
+                    "previous_hash": b.previous_hash,
+                    "block_hash": b.block_hash,
+                    "verification": block_checks.get(b.index, {}),
+                }
+                for b in blocks
+            ],
+        }
+    )
+
+
+@app.route("/api/blockchain/verify")
+def api_blockchain_verify():
+    if "user" not in session:
+        return jsonify({"error": "Authentication required"}), 401
+
+    chain_valid, issues, _ = verify_blockchain()
+    return jsonify({"valid": chain_valid, "total_blocks": Block.query.count(), "issues": issues})
+
+
+@app.route("/logout")
 def logout():
     session.clear()
-    return redirect('/login')
+    flash("Logged out successfully.", "info")
+    return redirect(url_for("login"))
 
-# ---------------- INIT DB ----------------
-if __name__ == '__main__':
-    with app.app_context():
-        db.create_all()
 
-    app.run(debug=True)
+bootstrap()
+
+if __name__ == "__main__":
+    host = os.getenv("FLASK_HOST", "0.0.0.0")
+    port = int(os.getenv("FLASK_PORT", "5000"))
+    debug = os.getenv("FLASK_DEBUG", "0") == "1"
+    app.run(host=host, port=port, debug=debug)

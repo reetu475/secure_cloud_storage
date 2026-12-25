@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}VaultChain{% endblock %} — RSA & Blockchain Cloud Storage</title>
+    <style>
+        :root {
+            --bg: #0b1120;
+            --bg-elevated: #111827;
+            --card: #151f33;
+            --card-hover: #1a2740;
+            --border: #24324d;
+            --text: #e5ecf6;
+            --muted: #93a4c3;
+            --primary: #4f8cff;
+            --primary-hover: #3b78f0;
+            --accent: #22d3ee;
+            --success: #10b981;
+            --success-bg: rgba(16, 185, 129, 0.14);
+            --warning: #f59e0b;
+            --warning-bg: rgba(245, 158, 11, 0.14);
+            --danger: #ef4444;
+            --danger-bg: rgba(239, 68, 68, 0.14);
+            --info-bg: rgba(79, 140, 255, 0.14);
+            --radius: 12px;
+            --mono: "Cascadia Code", "Fira Code", Consolas, "Courier New", monospace;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+            background: radial-gradient(circle at top right, #162447 0%, var(--bg) 52%);
+            color: var(--text);
+            min-height: 100vh;
+            line-height: 1.5;
+        }
+        a { color: var(--accent); text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        .navbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 14px 28px;
+            background: rgba(17, 24, 39, 0.9);
+            backdrop-filter: blur(8px);
+            border-bottom: 1px solid var(--border);
+            position: sticky;
+            top: 0;
+            z-index: 20;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-weight: 700;
+            font-size: 1.15rem;
+            color: var(--text);
+            text-decoration: none;
+        }
+        .brand:hover { text-decoration: none; }
+        .brand-icon {
+            width: 34px;
+            height: 34px;
+            border-radius: 9px;
+            background: linear-gradient(135deg, var(--primary), var(--accent));
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.05rem;
+            color: #08111f;
+            font-weight: 800;
+        }
+        .nav-links {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+        .nav-links a {
+            color: var(--muted);
+            padding: 7px 12px;
+            border-radius: 8px;
+            font-size: 0.92rem;
+            font-weight: 500;
+            transition: background 0.15s, color 0.15s;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .nav-links a:hover, .nav-links a.active {
+            background: var(--card);
+            color: var(--text);
+            text-decoration: none;
+        }
+        .nav-badge {
+            background: var(--warning);
+            color: #111827;
+            font-size: 0.72rem;
+            font-weight: 700;
+            padding: 1px 7px;
+            border-radius: 999px;
+        }
+        .nav-user {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 0.9rem;
+            color: var(--muted);
+        }
+        .container {
+            max-width: 1180px;
+            margin: 0 auto;
+            padding: 28px 20px 60px;
+        }
+        .page-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            flex-wrap: wrap;
+            gap: 14px;
+            margin-bottom: 24px;
+        }
+        .page-header h1 {
+            margin: 0 0 4px;
+            font-size: 1.65rem;
+            letter-spacing: -0.02em;
+        }
+        .page-header p {
+            margin: 0;
+            color: var(--muted);
+            font-size: 0.95rem;
+        }
+        .card {
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: 22px;
+            margin-bottom: 20px;
+        }
+        .card h2, .card h3 {
+            margin-top: 0;
+            margin-bottom: 12px;
+            font-size: 1.12rem;
+        }
+        .grid {
+            display: grid;
+            gap: 16px;
+        }
+        .grid-2 { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+        .grid-4 { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+        .stat-card {
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: 18px 20px;
+        }
+        .stat-label {
+            font-size: 0.82rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--muted);
+        }
+        .stat-value {
+            font-size: 1.85rem;
+            font-weight: 700;
+            margin-top: 6px;
+        }
+        .stat-sub {
+            font-size: 0.82rem;
+            color: var(--muted);
+            margin-top: 4px;
+        }
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            padding: 8px 15px;
+            border-radius: 8px;
+            border: 1px solid transparent;
+            font-size: 0.88rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.15s, border-color 0.15s, transform 0.05s;
+            text-decoration: none;
+            color: #fff;
+            background: var(--primary);
+        }
+        .btn:hover { background: var(--primary-hover); text-decoration: none; }
+        .btn-sm { padding: 5px 11px; font-size: 0.8rem; }
+        .btn-secondary {
+            background: transparent;
+            border-color: var(--border);
+            color: var(--text);
+        }
+        .btn-secondary:hover { background: var(--card-hover); }
+        .btn-success { background: var(--success); color: #062118; }
+        .btn-success:hover { background: #0ea472; }
+        .btn-warning { background: var(--warning); color: #1f1402; }
+        .btn-warning:hover { background: #dc8a08; }
+        .btn-danger { background: var(--danger); color: #fff; }
+        .btn-danger:hover { background: #d63535; }
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 3px 10px;
+            border-radius: 999px;
+            font-size: 0.74rem;
+            font-weight: 700;
+            letter-spacing: 0.03em;
+            white-space: nowrap;
+        }
+        .badge-success { background: var(--success-bg); color: #34d399; border: 1px solid rgba(16,185,129,0.3); }
+        .badge-warning { background: var(--warning-bg); color: #fbbf24; border: 1px solid rgba(245,158,11,0.3); }
+        .badge-danger { background: var(--danger-bg); color: #f87171; border: 1px solid rgba(239,68,68,0.3); }
+        .badge-info { background: var(--info-bg); color: #7db4ff; border: 1px solid rgba(79,140,255,0.3); }
+        .badge-muted { background: rgba(147,164,195,0.12); color: var(--muted); border: 1px solid var(--border); }
+        .flash-list { margin-bottom: 18px; display: flex; flex-direction: column; gap: 10px; }
+        .flash {
+            padding: 12px 16px;
+            border-radius: 10px;
+            font-size: 0.92rem;
+            border: 1px solid var(--border);
+        }
+        .flash-success { background: var(--success-bg); border-color: rgba(16,185,129,0.4); color: #a7f3d0; }
+        .flash-error { background: var(--danger-bg); border-color: rgba(239,68,68,0.4); color: #fecaca; }
+        .flash-warning { background: var(--warning-bg); border-color: rgba(245,158,11,0.4); color: #fde68a; }
+        .flash-info { background: var(--info-bg); border-color: rgba(79,140,255,0.4); color: #bfdbfe; }
+        .table-wrap { overflow-x: auto; }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.9rem;
+        }
+        th, td {
+            padding: 12px 10px;
+            border-bottom: 1px solid var(--border);
+            text-align: left;
+            vertical-align: top;
+        }
+        th {
+            color: var(--muted);
+            font-weight: 600;
+            font-size: 0.78rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+        tr:last-child td { border-bottom: none; }
+        code, .mono {
+            font-family: var(--mono);
+            font-size: 0.82rem;
+            background: rgba(11, 17, 32, 0.75);
+            padding: 2px 6px;
+            border-radius: 5px;
+            border: 1px solid var(--border);
+            color: #c7d9f8;
+            word-break: break-all;
+        }
+        pre.key-box {
+            font-family: var(--mono);
+            font-size: 0.76rem;
+            background: #0a101d;
+            border: 1px solid var(--border);
+            border-radius: 9px;
+            padding: 14px;
+            overflow-x: auto;
+            color: #a5c4f7;
+            margin: 10px 0;
+            white-space: pre-wrap;
+            word-break: break-all;
+        }
+        label {
+            display: block;
+            font-size: 0.85rem;
+            color: var(--muted);
+            margin-bottom: 6px;
+            font-weight: 600;
+        }
+        input[type="text"],
+        input[type="email"],
+        input[type="password"],
+        input[type="file"],
+        select {
+            width: 100%;
+            padding: 10px 12px;
+            background: #0c1426;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            color: var(--text);
+            font-size: 0.93rem;
+            outline: none;
+        }
+        input:focus, select:focus { border-color: var(--primary); }
+        .form-group { margin-bottom: 16px; }
+        .password-wrap {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+        }
+        .password-wrap input { flex: 1; }
+        .inline-form { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+        .auth-shell {
+            max-width: 460px;
+            margin: 48px auto;
+            padding: 0 18px;
+        }
+        .auth-brand {
+            text-align: center;
+            margin-bottom: 24px;
+        }
+        .auth-brand .brand-icon {
+            width: 48px;
+            height: 48px;
+            font-size: 1.4rem;
+            border-radius: 13px;
+            margin-bottom: 10px;
+        }
+        .auth-brand h1 { margin: 0; font-size: 1.55rem; }
+        .auth-brand p { margin: 6px 0 0; color: var(--muted); font-size: 0.9rem; }
+        .actions-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        .muted { color: var(--muted); font-size: 0.86rem; }
+        .empty {
+            text-align: center;
+            padding: 28px 16px;
+            color: var(--muted);
+        }
+        .footer {
+            text-align: center;
+            color: var(--muted);
+            font-size: 0.8rem;
+            padding: 20px;
+            border-top: 1px solid rgba(36, 50, 77, 0.5);
+            margin-top: 24px;
+        }
+        .block-card {
+            background: #10192b;
+            border: 1px solid var(--border);
+            border-left: 4px solid var(--success);
+            border-radius: 10px;
+            padding: 16px 18px;
+            margin-bottom: 14px;
+        }
+        .block-card.invalid {
+            border-left-color: var(--danger);
+            background: rgba(239, 68, 68, 0.06);
+        }
+        .block-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+        .block-meta {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+            gap: 10px;
+            font-size: 0.84rem;
+            margin-top: 10px;
+        }
+        .block-meta div strong { color: var(--muted); display: block; font-size: 0.74rem; text-transform: uppercase; margin-bottom: 2px; }
+    </style>
+</head>
+<body>
+    {% if nav_user %}
+    <nav class="navbar">
+        <a href="{{ url_for('dashboard') }}" class="brand">
+            <span class="brand-icon">V</span>
+            <span>VaultChain</span>
+        </a>
+        <div class="nav-links">
+            <a href="{{ url_for('dashboard') }}" class="{% if request.endpoint == 'dashboard' %}active{% endif %}">Dashboard</a>
+            <a href="{{ url_for('upload') }}" class="{% if request.endpoint == 'upload' %}active{% endif %}">Upload</a>
+            <a href="{{ url_for('files') }}" class="{% if request.endpoint == 'files' %}active{% endif %}">Files</a>
+            <a href="{{ url_for('requests_page') }}" class="{% if request.endpoint == 'requests_page' %}active{% endif %}">
+                Requests
+                {% if nav_pending_requests %}
+                    <span class="nav-badge">{{ nav_pending_requests }}</span>
+                {% endif %}
+            </a>
+            <a href="{{ url_for('blockchain_view') }}" class="{% if request.endpoint == 'blockchain_view' %}active{% endif %}">Blockchain</a>
+            <a href="{{ url_for('keys') }}" class="{% if request.endpoint == 'keys' %}active{% endif %}">Keys</a>
+        </div>
+        <div class="nav-user">
+            <span>{{ nav_user }}</span>
+            <a href="{{ url_for('logout') }}" class="btn btn-secondary btn-sm">Logout</a>
+        </div>
+    </nav>
+    {% endif %}
+
+    {% block shell %}
+    <div class="container">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                <div class="flash-list">
+                    {% for category, message in messages %}
+                        <div class="flash flash-{{ category if category in ['success', 'error', 'warning', 'info'] else 'info' }}">
+                            {{ message }}
+                        </div>
+                    {% endfor %}
+                </div>
+            {% endif %}
+        {% endwith %}
+
+        {% block content %}{% endblock %}
+    </div>
+    {% endblock %}
+
+    {% if nav_user %}
+    <footer class="footer">
+        VaultChain — Two-Layer Security: RSA-2048 Encryption + SHA-256 &amp; ECDSA-Signed Blockchain Ledger
+    </footer>
+    {% endif %}
+
+    <script>
+        function togglePassword(id, btn) {
+            const el = document.getElementById(id);
+            if (!el) return;
+            if (el.type === "password") {
+                el.type = "text";
+                btn.textContent = "Hide";
+            } else {
+                el.type = "password";
+                btn.textContent = "Show";
+            }
+        }
+    </script>
+</body>
+</html>

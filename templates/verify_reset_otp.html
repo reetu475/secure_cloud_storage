@@ -1,30 +1,35 @@
-<!DOCTYPE html>
-<html>
-<head>
-    <title>Verify OTP</title>
-</head>
-<body>
+{% extends "base.html" %}
+{% block title %}Verify Reset OTP{% endblock %}
+{% block shell %}
+<div class="auth-shell">
+    <div class="auth-brand">
+        <span class="brand-icon">V</span>
+        <h1>Verify Reset OTP</h1>
+        <p>Enter the 6-digit code sent to your email address</p>
+    </div>
 
-{% with messages = get_flashed_messages() %}
-    {% if messages %}
-        {% for message in messages %}
-            <p style="color: green;">
-                {{ message }}
-            </p>
-        {% endfor %}
-    {% endif %}
-{% endwith %}
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+            <div class="flash-list">
+                {% for category, message in messages %}
+                    <div class="flash flash-{{ category if category in ['success', 'error', 'warning', 'info'] else 'info' }}">{{ message }}</div>
+                {% endfor %}
+            </div>
+        {% endif %}
+    {% endwith %}
 
-<h2>Verify OTP</h2>
-
-<p>Enter the OTP sent to your Phone number:</p>
-
-<form method="POST">
-    <input type="text" name="otp" placeholder="Enter OTP" required><br><br>
-    <button type="submit">Verify OTP</button>
-</form>
-
-<p><a href="/login">Back to login</a></p>
-
-</body>
-</html>
+    <div class="card">
+        <h2>Enter OTP</h2>
+        <form method="POST">
+            <div class="form-group">
+                <label for="otp">6-Digit OTP</label>
+                <input id="otp" type="text" name="otp" placeholder="Enter OTP" required autofocus>
+            </div>
+            <button type="submit" class="btn" style="width:100%;">Verify OTP</button>
+        </form>
+        <p class="muted" style="text-align:center; margin:16px 0 0;">
+            <a href="{{ url_for('login') }}">Back to login</a>
+        </p>
+    </div>
+</div>
+{% endblock %}

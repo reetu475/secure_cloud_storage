@@ -1,32 +1,57 @@
-<form method="POST">
-    <h1>Register page</h1>
-    <input name="username" placeholder="Username"><br><br>
-    <input type="text" name="phone" placeholder="Phone Number"><br><br>
+{% extends "base.html" %}
+{% block title %}Register{% endblock %}
+{% block shell %}
+<div class="auth-shell">
+    <div class="auth-brand">
+        <span class="brand-icon">V</span>
+        <h1>Create Account</h1>
+        <p>Automatically generates your RSA-2048 &amp; ECDSA P-256 key pairs</p>
+    </div>
 
-    <input id="password" name="password" type="password" placeholder="Login Password">
-    <button type="button" onclick="togglePassword('password', this)">👁️</button>
-    <br><br>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+            <div class="flash-list">
+                {% for category, message in messages %}
+                    <div class="flash flash-{{ category if category in ['success', 'error', 'warning', 'info'] else 'info' }}">{{ message }}</div>
+                {% endfor %}
+            </div>
+        {% endif %}
+    {% endwith %}
 
-    <input id="decrypt_password" name="decrypt_password" type="password" placeholder="Download Password">
-    <button type="button" onclick="togglePassword('decrypt_password', this)">👁️</button>
-    <br><br>
-
-    <input name="email" type="email" placeholder="Email" required><br><br>
-    <button type="submit">Register</button>
-    <a href="/login">Already have an account? Login</a>
-</form>
-
-<script>
-    function togglePassword(passwordId, icon) {
-        const passwordField = document.getElementById(passwordId);
-        if (!passwordField) return;
-
-        if (passwordField.type === 'password') {
-            passwordField.type = 'text';
-            icon.textContent = '🙈';
-        } else {
-            passwordField.type = 'password';
-            icon.textContent = '👁️';
-        }
-    }
-</script>
+    <div class="card">
+        <h2>Register</h2>
+        <form method="POST">
+            <div class="form-group">
+                <label for="username">Username</label>
+                <input id="username" name="username" type="text" placeholder="Choose a username" required>
+            </div>
+            <div class="form-group">
+                <label for="email">Email Address</label>
+                <input id="email" name="email" type="email" placeholder="you@example.com" required>
+            </div>
+            <div class="form-group">
+                <label for="phone">Phone Number (optional)</label>
+                <input id="phone" name="phone" type="text" placeholder="+91XXXXXXXXXX">
+            </div>
+            <div class="form-group">
+                <label for="password">Login Password</label>
+                <div class="password-wrap">
+                    <input id="password" name="password" type="password" placeholder="Login password" required>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="togglePassword('password', this)">Show</button>
+                </div>
+            </div>
+            <div class="form-group">
+                <label for="decrypt_password">Download / Decryption Password</label>
+                <div class="password-wrap">
+                    <input id="decrypt_password" name="decrypt_password" type="password" placeholder="Separate password for decrypting files" required>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="togglePassword('decrypt_password', this)">Show</button>
+                </div>
+            </div>
+            <button type="submit" class="btn" style="width:100%;">Register &amp; Generate Keys</button>
+        </form>
+        <p class="muted" style="text-align:center; margin:16px 0 0;">
+            Already have an account? <a href="{{ url_for('login') }}">Sign in</a>
+        </p>
+    </div>
+</div>
+{% endblock %}

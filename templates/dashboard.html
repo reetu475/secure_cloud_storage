@@ -1,5 +1,119 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Welcome, {{ user.username }}</h1>
+        <p>Two-layer cloud security active — RSA-2048 confidentiality &amp; ECDSA-signed blockchain audit ledger.</p>
+    </div>
+    <div class="actions-row">
+        <a href="{{ url_for('upload') }}" class="btn">Upload Encrypted File</a>
+        <a href="{{ url_for('blockchain_view') }}" class="btn btn-secondary">Inspect Blockchain</a>
+    </div>
+</div>
 
-<h1>Hello, {{ user }}!</h1>
-<a href="/logout">Logout</a>
-<a href="/upload">Upload File</a>
-<a href="/files">View Files</a>
+{% if not chain_valid %}
+<div class="flash flash-error" style="margin-bottom:20px;">
+    <strong>Blockchain Integrity Alert:</strong> {{ chain_issues|length }} issue(s) detected!
+    <a href="{{ url_for('blockchain_view') }}" style="color:#fecaca; text-decoration:underline; margin-left:6px;">View details</a>
+</div>
+{% endif %}
+
+<div class="grid grid-4" style="margin-bottom:20px;">
+    <div class="stat-card">
+        <div class="stat-label">My Encrypted Files</div>
+        <div class="stat-value">{{ my_files_count }}</div>
+        <div class="stat-sub">Backend: {{ storage_mode }}</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-label">Shared With Me</div>
+        <div class="stat-value">{{ shared_with_me_count }}</div>
+        <div class="stat-sub">Permission-controlled files</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-card-inner">
+            <div class="stat-label">Pending Key Requests</div>
+            <div class="stat-value" style="color: {{ 'var(--warning)' if pending_requests_count else 'var(--text)' }};">{{ pending_requests_count }}</div>
+            <div class="stat-sub"><a href="{{ url_for('requests_page') }}">Manage requests &rarr;</a></div>
+        </div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-label">Blockchain Ledger</div>
+        <div class="stat-value">{{ total_blocks }}</div>
+        <div class="stat-sub">
+            {% if chain_valid %}
+                <span class="badge badge-success">Chain Valid</span>
+            {% else %}
+                <span class="badge badge-danger">Tampered</span>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<div class="grid grid-2" style="margin-bottom:20px;">
+    <div class="card" style="margin-bottom:0;">
+        <h3>Your Cryptographic Identity</h3>
+        <div style="margin-bottom:12px;">
+            <span class="muted">RSA-2048 Encryption Fingerprint</span><br>
+            <code>{{ rsa_fingerprint }}</code>
+        </div>
+        <div style="margin-bottom:16px;">
+            <span class="muted">ECDSA P-256 Signature Fingerprint</span><br>
+            <code>{{ ecdsa_fingerprint }}</code>
+        </div>
+        <a href="{{ url_for('keys') }}" class="btn btn-secondary btn-sm">View Public Keys</a>
+    </div>
+
+    <div class="card" style="margin-bottom:0;">
+        <h3>How Your Two-Layer Security Works</h3>
+        <ul style="margin:0; padding-left:18px; color:var(--muted); font-size:0.9rem;">
+            <li style="margin-bottom:6px;"><strong style="color:var(--text);">Layer 1 — Hybrid RSA-2048:</strong> Files are encrypted with a unique symmetric key before upload, then that key is locked using the owner's RSA public key.</li>
+            <li style="margin-bottom:6px;"><strong style="color:var(--text);">Layer 2 — Blockchain Audit Log:</strong> Every upload, share, key request, approval, revocation, and download is SHA-256 hashed and ECDSA-signed into an immutable chain.</li>
+            <li><strong style="color:var(--text);">Zero-Trust Sharing:</strong> Authorized recipients must request a decryption key. Owners approve by re-wrapping the key with the recipient's RSA public key.</li>
+        </ul>
+    </div>
+</div>
+
+<div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:10px;">
+        <h3 style="margin:0;">Recent Blockchain Activity</h3>
+        <a href="{{ url_for('blockchain_view') }}" class="btn btn-secondary btn-sm">Full Ledger</a>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Block</th>
+                    <th>Action</th>
+                    <th>Actor</th>
+                    <th>Target</th>
+                    <th>Timestamp</th>
+                    <th>Block Hash</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for b in recent_blocks %}
+                <tr>
+                    <td><strong>#{{ b.index }}</strong></td>
+                    <td>
+                        {% if b.action in ['FILE_UPLOAD', 'FILE_DOWNLOAD', 'KEY_APPROVED', 'GENESIS'] %}
+                            <span class="badge badge-success">{{ b.action }}</span>
+                        {% elif b.action in ['KEY_REQUESTED', 'ACCESS_GRANTED', 'USER_REGISTER'] %}
+                            <span class="badge badge-info">{{ b.action }}</span>
+                        {% elif b.action in ['ACCESS_REVOKED', 'KEY_DENIED'] %}
+                            <span class="badge badge-warning">{{ b.action }}</span>
+                        {% else %}
+                            <span class="badge badge-danger">{{ b.action }}</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ b.actor }}</td>
+                    <td>{{ b.filename }}</td>
+                    <td class="muted">{{ b.timestamp|short_time }}</td>
+                    <td><code>{{ b.block_hash[:16] }}...</code></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}
