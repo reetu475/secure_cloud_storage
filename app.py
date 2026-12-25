@@ -4,8 +4,10 @@ import os
 import random
 import uuid
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 import firebase_admin
+import requests
 from firebase_admin import credentials, storage
 from flask import (
     Flask,
@@ -92,6 +94,17 @@ app.config["MAIL_USE_TLS"] = True
 app.config["MAIL_USERNAME"] = os.getenv("MAIL_USERNAME", "")
 app.config["MAIL_PASSWORD"] = os.getenv("MAIL_PASSWORD", "")
 mail = Mail(app)
+
+# ---------------- SUPABASE CLOUD STORAGE ----------------
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+SUPABASE_BUCKET = os.getenv("SUPABASE_BUCKET", "vaultchain-files").strip()
+supabase_enabled = bool(
+    os.getenv("USE_LOCAL_STORAGE", "0") != "1"
+    and SUPABASE_URL
+    and SUPABASE_SERVICE_ROLE_KEY
+    and SUPABASE_SERVICE_ROLE_KEY != "your-supabase-service-role-key"
+)
 
 # ---------------- FIREBASE CLOUD STORAGE ----------------
 bucket = None
@@ -200,8 +213,41 @@ def _safe_local_path(storage_path):
     return full_path
 
 
+def _supabase_headers(content_type=None):
+    headers = {
+        "Authorization": f"Bearer {SUPABASE_SERVICE_ROLE_KEY}",
+        "apikey": SUPABASE_SERVICE_ROLE_KEY,
+    }
+    if content_type:
+        headers["Content-Type"] = content_type
+    return headers
+
+
+def _active_storage_mode():
+    if supabase_enabled:
+        return "Supabase Cloud Storage"
+    if bucket is not None:
+        return "Firebase Cloud Storage"
+    return "Local Encrypted Storage"
+
+
 def upload_encrypted_blob(storage_path, encrypted_bytes):
-    """Upload ciphertext to Firebase Cloud Storage, falling back to local storage if unavailable."""
+    """Upload ciphertext to Supabase (preferred) or Firebase, falling back to local storage."""
+    if supabase_enabled and os.getenv("USE_LOCAL_STORAGE", "0") != "1":
+        try:
+            encoded_path = quote(storage_path, safe="/")
+            url = f"{SUPABASE_URL}/storage/v1/object/{SUPABASE_BUCKET}/{encoded_path}"
+            headers = _supabase_headers("application/octet-stream")
+            headers["x-upsert"] = "true"
+            resp = requests.post(url, headers=headers, data=encrypted_bytes, timeout=30)
+            if resp.status_code in (200, 201):
+                return "supabase"
+            print(
+                f"[storage] Supabase upload failed ({resp.status_code}): {resp.text}"
+            )
+        except Exception as exc:
+            print(f"[storage] Supabase upload failed, trying fallback: {exc}")
+
     if bucket is not None and os.getenv("USE_LOCAL_STORAGE", "0") != "1":
         try:
             blob = bucket.blob(storage_path)
@@ -221,6 +267,19 @@ def upload_encrypted_blob(storage_path, encrypted_bytes):
 
 def download_encrypted_blob(file_record):
     """Download ciphertext from the backend where the FileRecord was stored."""
+    if file_record.storage_backend == "supabase" and supabase_enabled:
+        encoded_path = quote(file_record.storage_path, safe="/")
+        url = (
+            f"{SUPABASE_URL}/storage/v1/object/authenticated/"
+            f"{SUPABASE_BUCKET}/{encoded_path}"
+        )
+        resp = requests.get(url, headers=_supabase_headers(), timeout=30)
+        if resp.status_code != 200:
+            raise FileNotFoundError(
+                f"Supabase download failed ({resp.status_code}): {resp.text}"
+            )
+        return resp.content
+
     if file_record.storage_backend == "firebase" and bucket is not None:
         blob = bucket.blob(file_record.storage_path)
         return blob.download_as_bytes()
@@ -513,7 +572,7 @@ def dashboard():
         chain_valid=chain_valid,
         chain_issues=chain_issues,
         recent_blocks=recent_blocks,
-        storage_mode="Firebase Cloud Storage" if bucket else "Local Encrypted Storage",
+        storage_mode=_active_storage_mode(),
     )
 
 
@@ -566,7 +625,7 @@ def upload():
             flash("Please choose a file to upload.", "error")
             return render_template(
                 "upload.html",
-                storage_mode="Firebase Cloud Storage" if bucket else "Local Encrypted Storage",
+                storage_mode=_active_storage_mode(),
             )
 
         raw_name = secure_filename(file.filename)
@@ -578,7 +637,7 @@ def upload():
             flash("Cannot upload an empty file.", "error")
             return render_template(
                 "upload.html",
-                storage_mode="Firebase Cloud Storage" if bucket else "Local Encrypted Storage",
+                storage_mode=_active_storage_mode(),
             )
 
         # Layer 1: SHA-256 integrity hash + Hybrid RSA-2048 Encryption
@@ -637,7 +696,7 @@ def upload():
 
     return render_template(
         "upload.html",
-        storage_mode="Firebase Cloud Storage" if bucket else "Local Encrypted Storage",
+        storage_mode=_active_storage_mode(),
     )
 
 
