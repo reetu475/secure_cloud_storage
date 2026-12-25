@@ -4,4 +4,4 @@ Flask-Mail>=0.10
 cryptography>=42.0
 Werkzeug>=3.0
 requests>=2.31
-psycopg2-binary>=2.9
+pg8000>=1.31

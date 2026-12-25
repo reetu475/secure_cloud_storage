@@ -2,6 +2,7 @@ import io
 import json
 import os
 import random
+import ssl
 import uuid
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
@@ -88,25 +89,42 @@ app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024  # 25 MB upload limit
 
 
 def _normalize_db_uri(uri):
-    """Normalize Postgres URIs for SQLAlchemy 2.0 + psycopg2."""
+    """Normalize Postgres URIs for SQLAlchemy 2.0 + pure-Python pg8000."""
     uri = (uri or "").strip().strip('"').strip("'")
     if uri.startswith("postgres://"):
-        uri = "postgresql://" + uri[len("postgres://") :]
-    if uri.startswith("postgresql://"):
+        uri = "postgresql+pg8000://" + uri[len("postgres://") :]
+    elif uri.startswith("postgresql://"):
+        uri = "postgresql+pg8000://" + uri[len("postgresql://") :]
+    elif uri.startswith("postgresql+psycopg2://"):
+        uri = "postgresql+pg8000://" + uri[len("postgresql+psycopg2://") :]
+
+    engine_options = {}
+    if uri.startswith("postgresql+pg8000://"):
         parts = urlsplit(uri)
-        # Drop channel_binding query param which can fail on older libpq builds
-        query = [
-            (k, v)
-            for k, v in parse_qsl(parts.query, keep_blank_values=True)
-            if k.lower() != "channel_binding"
-        ]
-        uri = urlunsplit(parts._replace(query=urlencode(query)))
-    return uri
+        raw_params = parse_qsl(parts.query, keep_blank_values=True)
+        sslmode = ""
+        cleaned_params = []
+        for k, v in raw_params:
+            kl = k.lower()
+            if kl == "sslmode":
+                sslmode = v.lower()
+            elif kl == "channel_binding":
+                continue
+            else:
+                cleaned_params.append((k, v))
+        uri = urlunsplit(parts._replace(query=urlencode(cleaned_params)))
+        engine_options["pool_pre_ping"] = True
+        if sslmode != "disable":
+            ssl_ctx = ssl.create_default_context()
+            ssl_ctx.check_hostname = True
+            ssl_ctx.verify_mode = ssl.CERT_REQUIRED
+            engine_options["connect_args"] = {"ssl_context": ssl_ctx}
+    return uri, engine_options
 
 
 # ---------------- DATABASE ----------------
 default_db_uri = "sqlite:////tmp/database.db" if IS_VERCEL else "sqlite:///database.db"
-db_uri = _normalize_db_uri(
+db_uri, db_engine_options = _normalize_db_uri(
     os.getenv("DATABASE_URI")
     or os.getenv("POSTGRES_URL")
     or os.getenv("DATABASE_URL")
@@ -115,8 +133,8 @@ db_uri = _normalize_db_uri(
 
 app.config["SQLALCHEMY_DATABASE_URI"] = db_uri
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-if db_uri.startswith("postgresql://"):
-    app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True}
+if db_engine_options:
+    app.config["SQLALCHEMY_ENGINE_OPTIONS"] = db_engine_options
 db.init_app(app)
 
 # ---------------- MAIL CONFIG ----------------
@@ -1416,7 +1434,7 @@ def health_check():
     return jsonify(
         {
             "ok": _db_initialized,
-            "db_backend": "postgresql" if db_uri.startswith("postgresql://") else "sqlite",
+            "db_backend": "postgresql" if db_uri.startswith("postgresql") else "sqlite",
             "storage_backend": _active_storage_mode(),
             "mail_configured": bool(
                 app.config["MAIL_USERNAME"].strip()
