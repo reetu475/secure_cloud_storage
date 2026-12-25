@@ -83,8 +83,20 @@ app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024  # 25 MB upload limit
 
 # ---------------- DATABASE ----------------
 default_db_uri = "sqlite:////tmp/database.db" if IS_VERCEL else "sqlite:///database.db"
-app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URI", default_db_uri)
+db_uri = (
+    os.getenv("DATABASE_URI")
+    or os.getenv("POSTGRES_URL")
+    or os.getenv("DATABASE_URL")
+    or default_db_uri
+).strip()
+# SQLAlchemy 2.0 requires postgresql:// instead of postgres://
+if db_uri.startswith("postgres://"):
+    db_uri = "postgresql://" + db_uri[len("postgres://") :]
+
+app.config["SQLALCHEMY_DATABASE_URI"] = db_uri
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+if db_uri.startswith("postgresql://"):
+    app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True}
 db.init_app(app)
 
 # ---------------- MAIL CONFIG ----------------

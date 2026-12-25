@@ -2,6 +2,8 @@ import hashlib
 import json
 from datetime import datetime, timezone
 
+from sqlalchemy.exc import IntegrityError
+
 from crypto_utils import sha256_hash, sign_message, verify_signature
 from models import Block, User, db
 
@@ -88,7 +90,11 @@ def ensure_genesis_block():
         block_hash=block_hash,
     )
     db.session.add(genesis)
-    db.session.commit()
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return Block.query.filter_by(index=0).first()
     return genesis
 
 
