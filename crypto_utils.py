@@ -1,8 +1,14 @@
 import base64
 import hashlib
+import os
+import secrets
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+AES_GCM_MAGIC = b"VC2\x01"
+AES_GCM_NONCE_LEN = 12
 
 
 def sha256_hash(data):
@@ -20,10 +26,21 @@ def key_fingerprint(pem_text):
     return ":".join(digest[i : i + 4] for i in range(0, len(digest), 4))
 
 
-# ---------------- RSA ENCRYPTION (2048-bit) ----------------
+def generate_otp():
+    """Generate a cryptographically secure 6-digit OTP using CSPRNG."""
+    return f"{secrets.randbelow(900000) + 100000:06d}"
+
+
+def generate_secure_token(nbytes=24):
+    """Generate a URL-safe cryptographically secure token."""
+    return secrets.token_urlsafe(nbytes)
+
+
+# ---------------- RSA ENCRYPTION (2048-bit OAEP-SHA256) ----------------
+
 
 def generate_rsa_keys():
-    """Generate a public/private RSA key pair as PEM strings."""
+    """Generate a public/private RSA-2048 key pair as PEM strings."""
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     private_pem = private_key.private_bytes(
         encoding=serialization.Encoding.PEM,
@@ -38,7 +55,7 @@ def generate_rsa_keys():
 
 
 def rsa_encrypt_key(raw_key_bytes, public_pem):
-    """Encrypt a symmetric file key with a user's RSA public key."""
+    """Wrap a symmetric data-encryption key (DEK) with a user's RSA-2048 public key."""
     public_key = serialization.load_pem_public_key(public_pem.encode("utf-8"))
     encrypted = public_key.encrypt(
         raw_key_bytes,
@@ -52,7 +69,7 @@ def rsa_encrypt_key(raw_key_bytes, public_pem):
 
 
 def rsa_decrypt_key(encrypted_key_b64, private_pem):
-    """Decrypt a symmetric file key using a user's RSA private key."""
+    """Unwrap a symmetric DEK using a user's RSA-2048 private key."""
     private_key = serialization.load_pem_private_key(
         private_pem.encode("utf-8"), password=None
     )
@@ -67,21 +84,35 @@ def rsa_decrypt_key(encrypted_key_b64, private_pem):
     )
 
 
-def encrypt_file_with_rsa(file_bytes, owner_public_pem):
-    """Encrypt file bytes with a fresh key, then lock that key with RSA."""
-    file_key = Fernet.generate_key()
-    encrypted_data = Fernet(file_key).encrypt(file_bytes)
-    encrypted_key = rsa_encrypt_key(file_key, owner_public_pem)
-    return encrypted_data, encrypted_key
+# ---------------- HYBRID AES-256-GCM + RSA-2048 (WITH FERNET FALLBACK) ----------------
 
 
-def decrypt_file_with_rsa(encrypted_data, encrypted_key_b64, user_private_pem):
-    """Unlock the file key using RSA private key, then decrypt file bytes."""
+def encrypt_file_with_rsa(file_bytes, owner_public_pem, aad=None):
+    """Encrypt file bytes with AES-256-GCM (AEAD) and wrap the 256-bit DEK with RSA-2048 OAEP."""
+    dek = AESGCM.generate_key(bit_length=256)
+    nonce = os.urandom(AES_GCM_NONCE_LEN)
+    aad_bytes = aad.encode("utf-8") if isinstance(aad, str) else (aad or b"")
+    ciphertext = AESGCM(dek).encrypt(nonce, file_bytes, aad_bytes)
+    envelope = AES_GCM_MAGIC + nonce + ciphertext
+    encrypted_key = rsa_encrypt_key(dek, owner_public_pem)
+    return envelope, encrypted_key
+
+
+def decrypt_file_with_rsa(encrypted_data, encrypted_key_b64, user_private_pem, aad=None):
+    """Unwrap the file DEK using RSA-2048 private key and decrypt AES-256-GCM or legacy Fernet payload."""
     file_key = rsa_decrypt_key(encrypted_key_b64, user_private_pem)
+    if encrypted_data.startswith(AES_GCM_MAGIC) and len(encrypted_data) > len(AES_GCM_MAGIC) + AES_GCM_NONCE_LEN:
+        offset = len(AES_GCM_MAGIC)
+        nonce = encrypted_data[offset : offset + AES_GCM_NONCE_LEN]
+        ciphertext = encrypted_data[offset + AES_GCM_NONCE_LEN :]
+        aad_bytes = aad.encode("utf-8") if isinstance(aad, str) else (aad or b"")
+        return AESGCM(file_key).decrypt(nonce, ciphertext, aad_bytes)
+    # Backward-compatible decryption for legacy Fernet-encrypted blobs
     return Fernet(file_key).decrypt(encrypted_data)
 
 
-# ---------------- ECDSA DIGITAL SIGNATURES ----------------
+# ---------------- ECDSA DIGITAL SIGNATURES (P-256 / SECP256R1) ----------------
+
 
 def generate_ecdsa_keys():
     """Generate a public/private ECDSA (SECP256R1) key pair as PEM strings."""
@@ -99,7 +130,7 @@ def generate_ecdsa_keys():
 
 
 def sign_message(message, private_pem):
-    """Sign a text message with an ECDSA private key and return base64 signature."""
+    """Sign a canonical payload with an ECDSA private key and return base64 signature."""
     private_key = serialization.load_pem_private_key(
         private_pem.encode("utf-8"), password=None
     )
@@ -108,7 +139,7 @@ def sign_message(message, private_pem):
 
 
 def verify_signature(message, signature_b64, public_pem):
-    """Verify an ECDSA base64 signature against a message and public key."""
+    """Verify an ECDSA base64 signature against a payload and public key."""
     try:
         public_key = serialization.load_pem_public_key(public_pem.encode("utf-8"))
         signature = base64.b64decode(signature_b64.encode("utf-8"))

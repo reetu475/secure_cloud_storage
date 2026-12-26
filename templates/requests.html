@@ -1,15 +1,16 @@
 {% extends "base.html" %}
+{% from "_macros.html" import perm_badge %}
 {% block title %}Access Requests{% endblock %}
 {% block content %}
 <div class="page-header">
     <div>
-        <h1>Decryption Key Requests</h1>
-        <p>Approve requests to re-encrypt the file key with the requester's RSA-2048 public key, or revoke access at any time.</p>
+        <h1>Zero-Trust Decryption Key Requests</h1>
+        <p>Approve requests to re-wrap the AES-256-GCM file key with the requester's RSA-2048 public key, or revoke access instantly.</p>
     </div>
     <a href="{{ url_for('files') }}" class="btn btn-secondary">Back to Files</a>
 </div>
 
-<div class="card">
+<div class="card card-shaded">
     <h2>Pending Key Requests ({{ pending|length }})</h2>
     {% if pending %}
     <div class="table-wrap">
@@ -17,27 +18,32 @@
             <thead>
                 <tr>
                     <th>Requester</th>
-                    <th>File</th>
+                    <th>Encrypted File</th>
                     <th>Requested At</th>
-                    <th>Actions</th>
+                    <th>Zero-Trust Decision</th>
                 </tr>
             </thead>
             <tbody>
                 {% for item in pending %}
                 <tr>
-                    <td><strong>{{ item.permission.shared_with }}</strong></td>
                     <td>
-                        {{ item.file.filename }}
-                        <div class="muted"><code>{{ item.file.sha256_hash[:16] }}...</code></div>
+                        <span class="user-chip" style="padding:3px 10px 3px 4px;">
+                            <span class="user-avatar" style="width:24px; height:24px; font-size:0.72rem;">{{ item.permission.shared_with[:1] }}</span>
+                            <span>{{ item.permission.shared_with }}</span>
+                        </span>
+                    </td>
+                    <td>
+                        <strong>{{ item.file.filename }}</strong>
+                        <div class="muted" style="margin-top:3px;"><code>{{ item.file.sha256_hash[:18] }}...</code></div>
                     </td>
                     <td class="muted">{{ item.permission.updated_at|short_time }}</td>
                     <td>
                         <div class="actions-row">
                             <form method="POST" action="{{ url_for('approve_key', perm_id=item.permission.id) }}" style="margin:0;">
-                                <button type="submit" class="btn btn-success btn-sm">Approve &amp; Issue RSA Key</button>
+                                <button type="submit" class="btn btn-success btn-sm">Approve &amp; Wrap RSA Key</button>
                             </form>
                             <form method="POST" action="{{ url_for('revoke_access', perm_id=item.permission.id) }}" style="margin:0;">
-                                <button type="submit" class="btn btn-danger btn-sm">Deny</button>
+                                <button type="submit" class="btn btn-ghost-danger btn-sm">Deny</button>
                             </form>
                         </div>
                     </td>
@@ -47,7 +53,10 @@
         </table>
     </div>
     {% else %}
-        <div class="empty">No pending decryption key requests right now.</div>
+        <div class="empty">
+            <span class="badge badge-success" style="margin-bottom:8px;">Inbox Clear</span>
+            <p style="margin:6px 0 0;">No pending decryption key requests awaiting your approval.</p>
+        </div>
     {% endif %}
 </div>
 
@@ -58,7 +67,7 @@
         <table>
             <thead>
                 <tr>
-                    <th>User</th>
+                    <th>Recipient</th>
                     <th>File</th>
                     <th>Status</th>
                     <th>Last Updated</th>
@@ -68,25 +77,17 @@
             <tbody>
                 {% for item in history %}
                 <tr>
-                    <td>{{ item.permission.shared_with }}</td>
+                    <td><strong>{{ item.permission.shared_with }}</strong></td>
                     <td>{{ item.file.filename }}</td>
-                    <td>
-                        {% if item.permission.status == 'APPROVED' %}
-                            <span class="badge badge-success">KEY ISSUED</span>
-                        {% elif item.permission.status == 'AUTHORIZED' %}
-                            <span class="badge badge-info">AUTHORIZED</span>
-                        {% else %}
-                            <span class="badge badge-danger">REVOKED</span>
-                        {% endif %}
-                    </td>
+                    <td>{{ perm_badge(item.permission.status) }}</td>
                     <td class="muted">{{ item.permission.updated_at|short_time }}</td>
                     <td>
                         {% if item.permission.status != 'REVOKED' %}
                         <form method="POST" action="{{ url_for('revoke_access', perm_id=item.permission.id) }}" style="margin:0;">
-                            <button type="submit" class="btn btn-danger btn-sm">Revoke Access</button>
+                            <button type="submit" class="btn btn-ghost-danger btn-sm">Revoke Access</button>
                         </form>
                         {% else %}
-                            <span class="muted">—</span>
+                            <span class="muted">&mdash;</span>
                         {% endif %}
                     </td>
                 </tr>
@@ -95,7 +96,7 @@
         </table>
     </div>
     {% else %}
-        <div class="empty">No sharing history yet.</div>
+        <div class="empty">No sharing history recorded yet.</div>
     {% endif %}
 </div>
 {% endblock %}

@@ -4,6 +4,10 @@ from flask_sqlalchemy import SQLAlchemy
 db = SQLAlchemy()
 
 
+def utc_now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
 class User(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(100), unique=True, nullable=False)
@@ -15,6 +19,10 @@ class User(db.Model):
     rsa_private_key = db.Column(db.Text)
     ecdsa_public_key = db.Column(db.Text)
     ecdsa_private_key = db.Column(db.Text)
+    vault_locked = db.Column(db.Boolean, default=False, nullable=False)
+    failed_login_count = db.Column(db.Integer, default=0, nullable=False)
+    created_at = db.Column(db.String(40), default=utc_now_iso)
+    last_login_at = db.Column(db.String(40))
 
 
 class FileRecord(db.Model):
@@ -26,9 +34,14 @@ class FileRecord(db.Model):
     file_size = db.Column(db.Integer, default=0, nullable=False)
     sha256_hash = db.Column(db.String(64), nullable=False)
     encrypted_key = db.Column(db.Text, nullable=False)
-    created_at = db.Column(
-        db.String(40), default=lambda: datetime.now(timezone.utc).isoformat()
+    encryption_algo = db.Column(
+        db.String(40), default="AES-256-GCM+RSA-2048", nullable=False
     )
+    mime_type = db.Column(
+        db.String(120), default="application/octet-stream", nullable=False
+    )
+    download_count = db.Column(db.Integer, default=0, nullable=False)
+    created_at = db.Column(db.String(40), default=utc_now_iso)
 
 
 class FilePermission(db.Model):
@@ -39,9 +52,23 @@ class FilePermission(db.Model):
     # Status flow: AUTHORIZED -> KEY_REQUESTED -> APPROVED (or REVOKED)
     status = db.Column(db.String(30), default="AUTHORIZED", nullable=False)
     encrypted_key = db.Column(db.Text)
-    updated_at = db.Column(
-        db.String(40), default=lambda: datetime.now(timezone.utc).isoformat()
-    )
+    updated_at = db.Column(db.String(40), default=utc_now_iso)
+
+
+class SecureShareLink(db.Model):
+    """Time-limited, optional passphrase-protected, burn-after-reading share link."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    token = db.Column(db.String(64), unique=True, nullable=False, index=True)
+    file_id = db.Column(db.Integer, db.ForeignKey("file_record.id"), nullable=False)
+    owner_username = db.Column(db.String(100), nullable=False)
+    passcode_hash = db.Column(db.String(200))
+    max_downloads = db.Column(db.Integer, default=1, nullable=False)
+    download_count = db.Column(db.Integer, default=0, nullable=False)
+    burn_after_read = db.Column(db.Boolean, default=True, nullable=False)
+    expires_at = db.Column(db.String(40), nullable=False)
+    revoked = db.Column(db.Boolean, default=False, nullable=False)
+    created_at = db.Column(db.String(40), default=utc_now_iso)
 
 
 class Block(db.Model):

@@ -41,7 +41,9 @@ def calculate_block_hash(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def build_signable_payload(index, timestamp, action, actor, filename, file_hash, details, previous_hash):
+def build_signable_payload(
+    index, timestamp, action, actor, filename, file_hash, details, previous_hash
+):
     """Build the canonical string signed by the actor's ECDSA private key."""
     return json.dumps(
         {
@@ -57,6 +59,21 @@ def build_signable_payload(index, timestamp, action, actor, filename, file_hash,
         sort_keys=True,
         separators=(",", ":"),
     )
+
+
+def compute_merkle_root(hashes):
+    """Compute a binary SHA-256 Merkle root over a list of hex hashes."""
+    if not hashes:
+        return GENESIS_HASH
+    level = list(hashes)
+    while len(level) > 1:
+        if len(level) % 2 == 1:
+            level.append(level[-1])
+        next_level = []
+        for i in range(0, len(level), 2):
+            next_level.append(sha256_hash(level[i] + level[i + 1]))
+        level = next_level
+    return level[0]
 
 
 def ensure_genesis_block():
@@ -158,7 +175,9 @@ def verify_blockchain():
     for pos, block in enumerate(blocks):
         index_ok = block.index == pos
         if not index_ok:
-            issues.append(f"Block #{block.index}: unexpected index sequence (expected {pos}).")
+            issues.append(
+                f"Block #{block.index}: unexpected index sequence (expected {pos})."
+            )
 
         if pos == 0:
             link_ok = block.previous_hash == GENESIS_HASH
@@ -185,7 +204,9 @@ def verify_blockchain():
         )
         hash_ok = block.block_hash == expected_hash
         if not hash_ok:
-            issues.append(f"Block #{block.index}: SHA-256 block hash mismatch (data tampered).")
+            issues.append(
+                f"Block #{block.index}: SHA-256 block hash mismatch (data tampered)."
+            )
 
         if block.action == "GENESIS" or block.actor == GENESIS_ACTOR:
             expected_sig = sha256_hash(f"GENESIS:{block.timestamp}:{block.file_hash}")
@@ -204,7 +225,9 @@ def verify_blockchain():
                 block.previous_hash,
             )
             if signer and signer.ecdsa_public_key:
-                sig_ok = verify_signature(signable, block.signature, signer.ecdsa_public_key)
+                sig_ok = verify_signature(
+                    signable, block.signature, signer.ecdsa_public_key
+                )
                 sig_type = "ECDSA"
             else:
                 expected_sys_sig = sha256_hash(f"SYSTEM:{signable}")
@@ -212,7 +235,9 @@ def verify_blockchain():
                 sig_type = "SYSTEM"
 
         if not sig_ok:
-            issues.append(f"Block #{block.index}: invalid {sig_type} signature for actor '{block.actor}'.")
+            issues.append(
+                f"Block #{block.index}: invalid {sig_type} signature for actor '{block.actor}'."
+            )
 
         block_checks[block.index] = {
             "index_ok": index_ok,
@@ -226,13 +251,24 @@ def verify_blockchain():
     return len(issues) == 0, issues, block_checks
 
 
-def get_recorded_file_hash(owner_username, filename):
-    """Look up the original SHA-256 file hash recorded on the blockchain during upload."""
+def get_recorded_file_hash(owner_username, filename, expected_hash=None):
+    """Look up the original SHA-256 file hash recorded on the blockchain during upload.
+
+    When expected_hash is provided, verifies whether a matching FILE_UPLOAD block exists
+    for this (owner, filename, hash) tuple so multiple uploads sharing a filename do not
+    collide while still catching any tampering.
+    """
     upload_blocks = (
-        Block.query.filter_by(action="FILE_UPLOAD", actor=owner_username, filename=filename)
+        Block.query.filter_by(
+            action="FILE_UPLOAD", actor=owner_username, filename=filename
+        )
         .order_by(Block.index.desc())
         .all()
     )
-    if upload_blocks:
-        return upload_blocks[0].file_hash
-    return None
+    if not upload_blocks:
+        return None
+    if expected_hash:
+        for blk in upload_blocks:
+            if blk.file_hash == expected_hash:
+                return blk.file_hash
+    return upload_blocks[0].file_hash

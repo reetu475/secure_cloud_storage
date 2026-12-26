@@ -1,35 +1,41 @@
 {% extends "base.html" %}
+{% from "_macros.html" import render_flashes, cyber_shield_emblem %}
 {% block title %}Verify Reset OTP{% endblock %}
 {% block shell %}
-<div class="auth-shell">
-    <div class="auth-brand">
-        <span class="brand-icon">V</span>
-        <h1>Verify Reset OTP</h1>
-        <p>Enter the 6-digit code sent to your email address</p>
-    </div>
-
-    {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
-            <div class="flash-list">
-                {% for category, message in messages %}
-                    <div class="flash flash-{{ category if category in ['success', 'error', 'warning', 'info'] else 'info' }}">{{ message }}</div>
-                {% endfor %}
+<div class="auth-page">
+    <div class="auth-shell">
+        <div class="auth-brand">
+            <div style="display:flex; justify-content:center;">
+                {{ cyber_shield_emblem(False) }}
             </div>
-        {% endif %}
-    {% endwith %}
-
-    <div class="card">
-        <h2>Enter OTP</h2>
-        <form method="POST">
-            <div class="form-group">
-                <label for="otp">6-Digit OTP</label>
-                <input id="otp" type="text" name="otp" placeholder="Enter OTP" required autofocus>
+            <h1>Verify Recovery OTP</h1>
+            <p>Enter the 6-digit code sent to your email address</p>
+            <div style="margin-top:8px;">
+                <span class="badge badge-warning">Expires in <span id="otp-countdown" data-seconds="{{ remaining_seconds or 300 }}">5:00</span></span>
             </div>
-            <button type="submit" class="btn" style="width:100%;">Verify OTP</button>
-        </form>
-        <p class="muted" style="text-align:center; margin:16px 0 0;">
-            <a href="{{ url_for('login') }}">Back to login</a>
-        </p>
+        </div>
+
+        {{ render_flashes() }}
+
+        <div class="card card-shaded">
+            <form method="POST">
+                <input type="hidden" id="otp-hidden" name="otp" required>
+                <label style="text-align:center;">Enter 6-Digit Verification Code</label>
+                <div class="otp-grid">
+                    <input class="otp-digit" type="text" inputmode="numeric" maxlength="1" autocomplete="one-time-code" autofocus aria-label="Digit 1">
+                    <input class="otp-digit" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 2">
+                    <input class="otp-digit" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 3">
+                    <input class="otp-digit" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 4">
+                    <input class="otp-digit" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 5">
+                    <input class="otp-digit" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 6">
+                </div>
+                <button type="submit" class="btn" style="width:100%; margin-top:12px;">Verify Recovery OTP</button>
+            </form>
+            <p class="muted" style="text-align:center; margin:16px 0 0; font-weight:600;">
+                <a href="{{ url_for('forgot_password') }}">Resend OTP</a> &bull;
+                <a href="{{ url_for('login') }}">Back to sign in</a>
+            </p>
+        </div>
     </div>
 </div>
 {% endblock %}

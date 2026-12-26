@@ -1,36 +1,47 @@
 {% extends "base.html" %}
-{% block title %}Blockchain Explorer{% endblock %}
+{% from "_macros.html" import action_badge %}
+{% block title %}Blockchain Audit Ledger{% endblock %}
 {% block content %}
 <div class="page-header">
     <div>
         <h1>Blockchain Audit Ledger</h1>
-        <p>Tamper-evident record of every file upload, permission grant, key request, approval, revocation, and download.</p>
+        <p>Tamper-evident SHA-256 hash chain &amp; ECDSA P-256 signature ledger covering every vault event.</p>
     </div>
     <div class="actions-row">
-        <a href="{{ url_for('blockchain_view') }}" class="btn btn-secondary">Re-verify Chain</a>
+        <button type="button" class="btn" onclick="runLiveChainVerify(this)">Live Re-verify Chain</button>
         <a href="{{ url_for('api_blockchain') }}" target="_blank" class="btn btn-secondary">Export JSON</a>
     </div>
 </div>
 
-{% if chain_valid %}
-<div class="flash flash-success" style="margin-bottom:20px;">
-    <strong>Chain Integrity Verified:</strong> All {{ total_blocks }} block(s) passed SHA-256 hash checks, previous-hash linkage checks, and ECDSA digital signature verification.
+<div id="live-verify-banner" class="flash {{ 'flash-success' if chain_valid else 'flash-error' }}" style="margin-bottom:16px;">
+    {% if chain_valid %}
+        <span><strong>Chain Integrity Verified:</strong> All {{ total_blocks }} block(s) passed SHA-256 hash checks, previous-hash linkage checks, and ECDSA P-256 signature verification.</span>
+    {% else %}
+        <div>
+            <strong>Chain Tampering Detected!</strong>
+            <ul style="margin:6px 0 0; padding-left:20px;">
+                {% for issue in issues %}
+                    <li>{{ issue }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+    {% endif %}
 </div>
-{% else %}
-<div class="flash flash-error" style="margin-bottom:20px;">
-    <strong>Chain Tampering Detected!</strong>
-    <ul style="margin:8px 0 0; padding-left:20px;">
-        {% for issue in issues %}
-            <li>{{ issue }}</li>
-        {% endfor %}
-    </ul>
+
+<div class="card card-shaded" style="padding:16px 20px; margin-bottom:18px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div>
+            <div class="stat-label">Cryptographic Ledger Merkle Root (SHA-256)</div>
+            <code id="live-merkle-root" class="copy-chip" style="margin-top:5px; display:inline-flex;" onclick="copyText(this.textContent, 'Merkle root')">{{ merkle_root }}</code>
+        </div>
+        <span class="badge badge-info">{{ total_blocks }} Total Blocks</span>
+    </div>
 </div>
-{% endif %}
 
 <div class="card">
     <form method="GET" action="{{ url_for('blockchain_view') }}" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:12px; align-items:end;">
         <div>
-            <label for="action">Action</label>
+            <label for="action">Event Action</label>
             <select id="action" name="action">
                 <option value="">All Actions</option>
                 {% for act in all_actions %}
@@ -44,7 +55,7 @@
         </div>
         <div>
             <label for="filename">Filename / Target</label>
-            <input id="filename" type="text" name="filename" value="{{ filename_filter }}" placeholder="Filter by filename">
+            <input id="filename" type="text" name="filename" value="{{ filename_filter }}" placeholder="Filter by target">
         </div>
         <div class="actions-row">
             <button type="submit" class="btn">Filter</button>
@@ -54,21 +65,14 @@
 </div>
 
 {% if blocks %}
+<div class="block-chain-stack">
     {% for b in blocks %}
     {% set chk = block_checks.get(b.index, {}) %}
     <div class="block-card {% if not chk.get('valid', False) %}invalid{% endif %}">
         <div class="block-header">
             <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                <strong style="font-size:1.05rem;">Block #{{ b.index }}</strong>
-                {% if b.action in ['FILE_UPLOAD', 'FILE_DOWNLOAD', 'KEY_APPROVED', 'GENESIS'] %}
-                    <span class="badge badge-success">{{ b.action }}</span>
-                {% elif b.action in ['KEY_REQUESTED', 'ACCESS_GRANTED', 'USER_REGISTER'] %}
-                    <span class="badge badge-info">{{ b.action }}</span>
-                {% elif b.action in ['ACCESS_REVOKED', 'KEY_DENIED'] %}
-                    <span class="badge badge-warning">{{ b.action }}</span>
-                {% else %}
-                    <span class="badge badge-danger">{{ b.action }}</span>
-                {% endif %}
+                <strong style="font-size:1.06rem; color:var(--sky-800);">Block #{{ b.index }}</strong>
+                {{ action_badge(b.action) }}
                 <span class="muted">{{ b.timestamp|short_time }}</span>
             </div>
             <div class="actions-row">
@@ -84,8 +88,8 @@
             </div>
         </div>
 
-        <div style="font-size:0.9rem; margin-bottom:8px;">
-            <strong>Actor:</strong> {{ b.actor }} &nbsp;|&nbsp;
+        <div style="font-size:0.91rem; margin-bottom:6px;">
+            <strong>Actor:</strong> {{ b.actor }} &nbsp;&bull;&nbsp;
             <strong>Target:</strong> {{ b.filename }}
             {% if b.details %}
                 <div class="muted" style="margin-top:4px;">{{ b.details }}</div>
@@ -94,25 +98,26 @@
 
         <div class="block-meta">
             <div>
-                <strong>File / Data SHA-256</strong>
-                <code>{{ b.file_hash }}</code>
+                <strong>File / Event SHA-256</strong>
+                <code class="copy-chip" onclick="copyText('{{ b.file_hash }}', 'File hash')">{{ b.file_hash[:36] }}...</code>
             </div>
             <div>
                 <strong>Previous Block Hash</strong>
-                <code>{{ b.previous_hash }}</code>
+                <code>{{ b.previous_hash[:36] }}...</code>
             </div>
             <div>
                 <strong>Current Block Hash</strong>
-                <code>{{ b.block_hash }}</code>
+                <code class="copy-chip" onclick="copyText('{{ b.block_hash }}', 'Block hash')">{{ b.block_hash[:36] }}...</code>
             </div>
             <div>
                 <strong>Digital Signature ({{ chk.get('sig_type', 'ECDSA') }})</strong>
-                <code>{{ b.signature[:56] }}{% if b.signature|length > 56 %}...{% endif %}</code>
+                <code>{{ b.signature[:40] }}{% if b.signature|length > 40 %}...{% endif %}</code>
             </div>
         </div>
     </div>
     {% endfor %}
+</div>
 {% else %}
-    <div class="card empty">No blockchain blocks match your filter.</div>
+    <div class="card empty">No blockchain blocks match your filter criteria.</div>
 {% endif %}
 {% endblock %}

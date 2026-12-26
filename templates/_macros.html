@@ -1,0 +1,57 @@
+{% macro render_flashes() %}
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      <div class="flash-list">
+        {% for category, message in messages %}
+          <div class="flash flash-{{ category if category in ['success', 'error', 'warning', 'info'] else 'info' }}">
+            <span>{{ message }}</span>
+            <button type="button" class="flash-close" onclick="this.parentElement.remove()" aria-label="Dismiss">&times;</button>
+          </div>
+        {% endfor %}
+      </div>
+    {% endif %}
+  {% endwith %}
+{% endmacro %}
+
+{% macro action_badge(action) %}
+  {% if action in ['FILE_UPLOAD', 'FILE_DOWNLOAD', 'KEY_APPROVED', 'GENESIS', 'VAULT_UNLOCKED', 'RSA_KEY_ROTATED', 'SHARE_LINK_CREATED', 'SHARE_LINK_ACCESSED'] %}
+    <span class="badge badge-success">{{ action }}</span>
+  {% elif action in ['KEY_REQUESTED', 'ACCESS_GRANTED', 'USER_REGISTER', 'CREDENTIALS_UPDATED'] %}
+    <span class="badge badge-info">{{ action }}</span>
+  {% elif action in ['ACCESS_REVOKED', 'KEY_DENIED', 'FILE_DELETED', 'SHARE_LINK_REVOKED', 'SHARE_LINK_BURNED', 'VAULT_LOCKED'] %}
+    <span class="badge badge-warning">{{ action }}</span>
+  {% else %}
+    <span class="badge badge-danger">{{ action }}</span>
+  {% endif %}
+{% endmacro %}
+
+{% macro perm_badge(status) %}
+  {% if status == 'APPROVED' %}
+    <span class="badge badge-success">KEY ISSUED</span>
+  {% elif status == 'KEY_REQUESTED' %}
+    <span class="badge badge-warning">KEY REQUESTED</span>
+  {% elif status == 'AUTHORIZED' %}
+    <span class="badge badge-info">AUTHORIZED</span>
+  {% else %}
+    <span class="badge badge-danger">REVOKED</span>
+  {% endif %}
+{% endmacro %}
+
+{% macro cyber_shield_emblem(locked=False) %}
+  <div class="cyber-shield-orbit" aria-hidden="true">
+    <div class="orbit-ring"></div>
+    <div class="orbit-ring-inner"></div>
+    <div class="radar-sweep"></div>
+    <div class="shield-core" style="{% if locked %}background: linear-gradient(135deg, #f43f5e, #e11d48);{% endif %}">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        {% if locked %}
+          <rect x="4" y="11" width="16" height="10" rx="2"/>
+          <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+        {% else %}
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <path d="m9 12 2 2 4-4"/>
+        {% endif %}
+      </svg>
+    </div>
+  </div>
+{% endmacro %}

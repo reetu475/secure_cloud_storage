@@ -1,10 +1,11 @@
 {% extends "base.html" %}
-{% block title %}Files &amp; Sharing{% endblock %}
+{% from "_macros.html" import perm_badge %}
+{% block title %}Files &amp; Zero-Trust Sharing{% endblock %}
 {% block content %}
 <div class="page-header">
     <div>
-        <h1>Encrypted Files &amp; Permissions</h1>
-        <p>Manage your RSA-encrypted files, authorize recipients, and request keys for shared files.</p>
+        <h1>Encrypted Vault &amp; Zero-Trust Sharing</h1>
+        <p>Search files, verify blockchain integrity, issue RSA-wrapped grants, or forge burn-after-reading share links.</p>
     </div>
     <div class="actions-row">
         <a href="{{ url_for('upload') }}" class="btn">Upload New File</a>
@@ -13,76 +14,152 @@
 </div>
 
 <div class="card">
-    <h2>My Uploaded Files ({{ my_files|length }})</h2>
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+        <h2 style="margin:0;">My Encrypted Files ({{ my_files|length }})</h2>
+    </div>
+
     {% if my_files %}
-        {% for f in my_files %}
-        <div style="border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:14px; background:#10192b;">
-            <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px;">
-                <div>
-                    <div style="font-size:1.05rem; font-weight:700;">{{ f.filename }}</div>
-                    <div class="muted" style="margin-top:4px;">
-                        {{ f.file_size|format_bytes }} &bull;
-                        {{ f.created_at|short_time }} &bull;
-                        <span class="badge badge-info">{{ f.storage_backend }}</span>
-                    </div>
-                    <div style="margin-top:8px;">
-                        <span class="muted">SHA-256:</span> <code>{{ f.sha256_hash[:24] }}...</code>
-                    </div>
+    <div class="search-toolbar">
+        <input id="file-search-input" type="search" placeholder="Search by filename or SHA-256 hash...">
+        <select id="file-backend-filter" style="width:auto; min-width:165px;">
+            <option value="">All Backends</option>
+            <option value="supabase">Supabase</option>
+            <option value="firebase">Firebase</option>
+            <option value="local">Local Vault</option>
+        </select>
+    </div>
+
+    {% for f in my_files %}
+    <div class="file-item-card" data-file-card data-filename="{{ f.filename }}" data-hash="{{ f.sha256_hash }}" data-backend="{{ f.storage_backend }}">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:14px;">
+            <div style="min-width:0; flex:1 1 280px;">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <span style="font-size:1.05rem; font-weight:800; word-break:break-word;">{{ f.filename }}</span>
+                    <span class="badge badge-info">{{ f.encryption_algo or 'Fernet+RSA-2048' }}</span>
+                    <span class="badge badge-muted">{{ f.storage_backend }}</span>
                 </div>
-                <div class="actions-row">
-                    <a href="{{ url_for('verify_password', file_id=f.id) }}" class="btn btn-sm">Download</a>
-                    <form method="POST" action="{{ url_for('verify_integrity', file_id=f.id) }}" style="margin:0;">
-                        <button type="submit" class="btn btn-secondary btn-sm">Verify Integrity</button>
-                    </form>
-                    <a href="{{ url_for('blockchain_view', filename=f.filename) }}" class="btn btn-secondary btn-sm">Audit History</a>
+                <div class="muted" style="margin-top:5px;">
+                    {{ f.file_size|format_bytes }} &bull;
+                    Uploaded {{ f.created_at|short_time }} &bull;
+                    {{ f.download_count or 0 }} verified download(s)
+                </div>
+                <div style="margin-top:8px; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <span class="muted">SHA-256:</span>
+                    <code class="copy-chip" onclick="copyText('{{ f.sha256_hash }}', 'SHA-256 hash')">{{ f.sha256_hash[:26] }}...</code>
                 </div>
             </div>
 
-            <hr style="border:none; border-top:1px solid var(--border); margin:14px 0;">
-
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
-                <form method="POST" action="{{ url_for('share_file', file_id=f.id) }}" class="inline-form">
-                    <select name="shared_with" required style="width:auto; min-width:190px; padding:6px 10px; font-size:0.84rem;">
-                        <option value="">Share with user...</option>
-                        {% for u in other_users %}
-                            <option value="{{ u.username }}">{{ u.username }} ({{ u.email }})</option>
-                        {% endfor %}
-                    </select>
-                    <button type="submit" class="btn btn-success btn-sm">Grant Access</button>
+            <div class="actions-row">
+                <a href="{{ url_for('verify_password', file_id=f.id) }}" class="btn btn-sm">Download</a>
+                <form method="POST" action="{{ url_for('verify_integrity', file_id=f.id) }}" style="margin:0;">
+                    <button type="submit" class="btn btn-secondary btn-sm">Verify Integrity</button>
                 </form>
-
-                {% set perms = permissions_by_file.get(f.id, []) %}
-                {% if perms %}
-                    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-                        {% for p in perms %}
-                            <div style="display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border-radius:8px; background:#151f33; border:1px solid var(--border); font-size:0.8rem;">
-                                <strong>{{ p.shared_with }}</strong>
-                                {% if p.status == 'APPROVED' %}
-                                    <span class="badge badge-success">KEY ISSUED</span>
-                                {% elif p.status == 'KEY_REQUESTED' %}
-                                    <span class="badge badge-warning">KEY REQUESTED</span>
-                                {% elif p.status == 'AUTHORIZED' %}
-                                    <span class="badge badge-info">AUTHORIZED</span>
-                                {% else %}
-                                    <span class="badge badge-danger">REVOKED</span>
-                                {% endif %}
-                                {% if p.status != 'REVOKED' %}
-                                    <form method="POST" action="{{ url_for('revoke_access', perm_id=p.id) }}" style="margin:0;">
-                                        <button type="submit" class="btn btn-danger btn-sm" style="padding:2px 7px; font-size:0.72rem;">Revoke</button>
-                                    </form>
-                                {% endif %}
-                            </div>
-                        {% endfor %}
-                    </div>
-                {% else %}
-                    <span class="muted">Private — only you can decrypt this file.</span>
-                {% endif %}
+                <a href="{{ url_for('blockchain_view', filename=f.filename) }}" class="btn btn-secondary btn-sm">Audit Log</a>
+                <form method="POST" action="{{ url_for('delete_file', file_id=f.id) }}" style="margin:0;" onsubmit="return confirm('Cryptographically shred {{ f.filename }} and purge all shared keys?');">
+                    <button type="submit" class="btn btn-ghost-danger btn-sm">Shred</button>
+                </form>
             </div>
         </div>
-        {% endfor %}
+
+        <hr style="border:none; border-top:1px solid var(--divider); margin:14px 0;">
+
+        <!-- User-to-User RSA Sharing -->
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+            <form method="POST" action="{{ url_for('share_file', file_id=f.id) }}" class="inline-form">
+                <select name="shared_with" required style="width:auto; min-width:200px; min-height:36px; padding:6px 10px; font-size:0.84rem;">
+                    <option value="">Authorize VaultChain user...</option>
+                    {% for u in other_users %}
+                        <option value="{{ u.username }}">{{ u.username }} ({{ u.email }})</option>
+                    {% endfor %}
+                </select>
+                <button type="submit" class="btn btn-success btn-sm">Grant Access</button>
+            </form>
+
+            {% set perms = permissions_by_file.get(f.id, []) %}
+            {% if perms %}
+                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                    {% for p in perms %}
+                        <div style="display:inline-flex; align-items:center; gap:6px; padding:4px 9px; border-radius:10px; background:#ffffff; border:1px solid var(--border); font-size:0.8rem;">
+                            <strong>{{ p.shared_with }}</strong>
+                            {{ perm_badge(p.status) }}
+                            {% if p.status != 'REVOKED' %}
+                                <form method="POST" action="{{ url_for('revoke_access', perm_id=p.id) }}" style="margin:0;">
+                                    <button type="submit" class="btn btn-danger btn-sm" style="min-height:24px; padding:2px 8px; font-size:0.72rem;">Revoke</button>
+                                </form>
+                            {% endif %}
+                        </div>
+                    {% endfor %}
+                </div>
+            {% else %}
+                <span class="muted">Private — encrypted exclusively for your RSA-2048 private key.</span>
+            {% endif %}
+        </div>
+
+        <!-- Zero-Trust Ephemeral / Burn-After-Reading Share Link Drawer -->
+        {% set flinks = links_by_file.get(f.id, []) %}
+        <details class="link-drawer">
+            <summary>
+                <span>&#9889; Zero-Trust Ephemeral / Burn-After-Reading Link</span>
+                {% if flinks %}<span class="badge badge-info">{{ flinks|length }} active</span>{% endif %}
+            </summary>
+            <div style="margin-top:12px;">
+                <form method="POST" action="{{ url_for('create_share_link', file_id=f.id) }}" class="grid grid-4" style="gap:10px; align-items:end;">
+                    <div>
+                        <label>Expires In</label>
+                        <select name="expires_hours" style="min-height:38px; padding:6px 10px;">
+                            <option value="1">1 Hour</option>
+                            <option value="24" selected>24 Hours</option>
+                            <option value="72">3 Days</option>
+                            <option value="168">7 Days</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label>Mode</label>
+                        <select name="burn_after_read" style="min-height:38px; padding:6px 10px;">
+                            <option value="1" selected>Burn After 1 Read</option>
+                            <option value="0">Multi-Download (up to 3)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label>Optional Passphrase</label>
+                        <input type="password" name="passcode" placeholder="Optional secret code" style="min-height:38px; padding:6px 10px;">
+                    </div>
+                    <div>
+                        <button type="submit" class="btn btn-sm" style="width:100%; min-height:38px;">Generate Secure Link</button>
+                    </div>
+                </form>
+
+                {% if flinks %}
+                <div style="margin-top:12px; display:grid; gap:8px;">
+                    {% for lnk in flinks %}
+                    {% set full_url = url_for('access_share_link', token=lnk.token, _external=True) %}
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; background:#ffffff; border:1px solid var(--border); border-radius:10px; padding:8px 12px; font-size:0.82rem;">
+                        <div style="min-width:0; flex:1;">
+                            <code class="copy-chip" onclick="copyText('{{ full_url }}', 'Ephemeral share link')">{{ full_url }}</code>
+                            <div class="muted" style="margin-top:3px;">
+                                {{ 'Burn-After-Read' if lnk.burn_after_read else 'Multi-use' }} &bull;
+                                {{ lnk.download_count }}/{{ lnk.max_downloads }} used &bull;
+                                Expires {{ lnk.expires_at|short_time }}
+                                {% if lnk.passcode_hash %}&bull; <span class="badge badge-info">Passphrase Protected</span>{% endif %}
+                            </div>
+                        </div>
+                        <div class="actions-row">
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="copyText('{{ full_url }}', 'Share link')">Copy</button>
+                            <form method="POST" action="{{ url_for('revoke_share_link', link_id=lnk.id) }}" style="margin:0;">
+                                <button type="submit" class="btn btn-ghost-danger btn-sm">Revoke</button>
+                            </form>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+                {% endif %}
+            </div>
+        </details>
+    </div>
+    {% endfor %}
     {% else %}
         <div class="empty">
-            <p>No encrypted files uploaded yet.</p>
+            <p style="margin-bottom:14px;">Your encrypted vault is currently empty.</p>
             <a href="{{ url_for('upload') }}" class="btn">Upload Your First File</a>
         </div>
     {% endif %}
@@ -97,8 +174,8 @@
                 <tr>
                     <th>Filename</th>
                     <th>Owner</th>
-                    <th>SHA-256 Hash</th>
-                    <th>Permission Status</th>
+                    <th>SHA-256 Fingerprint</th>
+                    <th>Permission</th>
                     <th>Action</th>
                 </tr>
             </thead>
@@ -109,28 +186,25 @@
                 <tr>
                     <td>
                         <strong>{{ f.filename }}</strong>
-                        <div class="muted">{{ f.file_size|format_bytes }}</div>
+                        <div class="muted">{{ f.file_size|format_bytes }} &bull; {{ f.encryption_algo or 'Fernet+RSA-2048' }}</div>
                     </td>
                     <td>{{ f.owner_username }}</td>
-                    <td><code>{{ f.sha256_hash[:18] }}...</code></td>
+                    <td><code class="copy-chip" onclick="copyText('{{ f.sha256_hash }}', 'SHA-256 hash')">{{ f.sha256_hash[:18] }}...</code></td>
                     <td>
-                        {% if p.status == 'AUTHORIZED' %}
-                            <span class="badge badge-info">AUTHORIZED</span>
-                        {% elif p.status == 'KEY_REQUESTED' %}
-                            <span class="badge badge-warning">KEY REQUESTED</span>
-                        {% elif p.status == 'APPROVED' %}
-                            <span class="badge badge-success">KEY APPROVED</span>
-                        {% else %}
-                            <span class="badge badge-danger">REVOKED</span>
+                        {{ perm_badge(p.status) }}
+                        {% if item.owner_locked %}
+                            <span class="badge badge-danger">VAULT LOCKED</span>
                         {% endif %}
                     </td>
                     <td>
-                        {% if p.status == 'AUTHORIZED' %}
+                        {% if item.owner_locked %}
+                            <span class="muted">Frozen by owner's Emergency Lock</span>
+                        {% elif p.status == 'AUTHORIZED' %}
                             <form method="POST" action="{{ url_for('request_key', file_id=f.id) }}" style="margin:0;">
-                                <button type="submit" class="btn btn-warning btn-sm">Request Decryption Key</button>
+                                <button type="submit" class="btn btn-warning btn-sm">Request RSA Key</button>
                             </form>
                         {% elif p.status == 'KEY_REQUESTED' %}
-                            <span class="muted">Waiting for owner approval</span>
+                            <span class="muted">Awaiting owner RSA key wrap</span>
                         {% elif p.status == 'APPROVED' %}
                             <a href="{{ url_for('verify_password', file_id=f.id) }}" class="btn btn-success btn-sm">Decrypt &amp; Download</a>
                         {% else %}

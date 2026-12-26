@@ -1,14 +1,46 @@
 {% extends "base.html" %}
-{% block title %}Download Successful{% endblock %}
+{% from "_macros.html" import cyber_shield_emblem %}
+{% block title %}Decryption Verified{% endblock %}
 {% block content %}
-<div class="auth-shell" style="margin-top:20px;">
-    <div class="card" style="text-align:center;">
-        <h2 style="color:var(--success);">File Decrypted &amp; Downloaded</h2>
-        <p class="muted">Your file passed RSA-2048 decryption and SHA-256 blockchain integrity verification. The download has been recorded on the audit ledger.</p>
-        <div class="actions-row" style="justify-content:center; margin-top:16px;">
-            <a href="{{ url_for('files') }}" class="btn">Back to Files</a>
-            <a href="{{ url_for('blockchain_view') }}" class="btn btn-secondary">View Blockchain Log</a>
+<div class="auth-shell" style="margin-top:14px; max-width:560px;">
+    <div class="card card-shaded" style="text-align:center;">
+        <div style="display:flex; justify-content:center; margin-bottom:14px;">
+            {{ cyber_shield_emblem(False) }}
+        </div>
+        <span class="badge badge-success" style="margin-bottom:8px;">SHA-256 &amp; ECDSA Audit Passed</span>
+        <h2 style="margin:0 0 6px; color:var(--success);">File Decrypted &amp; Integrity Verified</h2>
+        <p class="muted" style="margin:0 0 18px;">
+            <strong>{{ receipt.filename }}</strong> ({{ receipt.file_size|format_bytes }}) passed {{ receipt.algo }} decryption and matched the immutable blockchain hash. Your download starts automatically.
+        </p>
+
+        <div style="text-align:left; background:#ffffff; border:1px solid var(--border); border-radius:14px; padding:14px 16px; margin-bottom:18px; display:grid; gap:10px; font-size:0.86rem;">
+            <div>
+                <span class="stat-label" style="display:block;">Verified SHA-256 Digest</span>
+                <code class="copy-chip" onclick="copyText('{{ receipt.sha256 }}', 'SHA-256 hash')">{{ receipt.sha256 }}</code>
+            </div>
+            <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+                <span><strong>Cipher Suite:</strong> {{ receipt.algo }}</span>
+                <span><strong>Role:</strong> {{ receipt.role|upper }}</span>
+                <span><strong>Audit Block:</strong> #{{ receipt.block_index }}</span>
+            </div>
+        </div>
+
+        <div class="actions-row" style="justify-content:center;">
+            <a id="auto-download-btn" href="{{ url_for('download_blob', token=receipt.token) }}" class="btn btn-success">
+                Save Decrypted File
+            </a>
+            <a href="{{ url_for('files') }}" class="btn btn-secondary">Back to Files</a>
+            <a href="{{ url_for('blockchain_view') }}" class="btn btn-secondary">View Block #{{ receipt.block_index }}</a>
         </div>
     </div>
 </div>
+
+<script>
+    window.addEventListener("load", function () {
+        setTimeout(function () {
+            var a = document.getElementById("auto-download-btn");
+            if (a) window.location.href = a.href;
+        }, 450);
+    });
+</script>
 {% endblock %}

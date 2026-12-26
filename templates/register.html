@@ -1,57 +1,89 @@
 {% extends "base.html" %}
-{% block title %}Register{% endblock %}
+{% from "_macros.html" import render_flashes, cyber_shield_emblem %}
+{% block title %}Create Vault Account{% endblock %}
 {% block shell %}
-<div class="auth-shell">
-    <div class="auth-brand">
-        <span class="brand-icon">V</span>
-        <h1>Create Account</h1>
-        <p>Automatically generates your RSA-2048 &amp; ECDSA P-256 key pairs</p>
-    </div>
-
-    {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
-            <div class="flash-list">
-                {% for category, message in messages %}
-                    <div class="flash flash-{{ category if category in ['success', 'error', 'warning', 'info'] else 'info' }}">{{ message }}</div>
-                {% endfor %}
-            </div>
-        {% endif %}
-    {% endwith %}
-
-    <div class="card">
-        <h2>Register</h2>
-        <form method="POST">
-            <div class="form-group">
-                <label for="username">Username</label>
-                <input id="username" name="username" type="text" placeholder="Choose a username" required>
-            </div>
-            <div class="form-group">
-                <label for="email">Email Address</label>
-                <input id="email" name="email" type="email" placeholder="you@example.com" required>
-            </div>
-            <div class="form-group">
-                <label for="phone">Phone Number (optional)</label>
-                <input id="phone" name="phone" type="text" placeholder="+91XXXXXXXXXX">
-            </div>
-            <div class="form-group">
-                <label for="password">Login Password</label>
-                <div class="password-wrap">
-                    <input id="password" name="password" type="password" placeholder="Login password" required>
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="togglePassword('password', this)">Show</button>
+<div class="auth-page">
+    <div class="auth-shell auth-shell-wide">
+        <div class="auth-showcase">
+            <div style="display:flex; align-items:center; gap:16px; margin-bottom:14px;">
+                {{ cyber_shield_emblem(False) }}
+                <div>
+                    <span class="badge badge-success" style="margin-bottom:4px;">Instant Keygen</span>
+                    <h2 style="margin:0; font-size:1.5rem; font-weight:800; letter-spacing:-0.03em;">Forge Your Crypto Identity</h2>
                 </div>
             </div>
-            <div class="form-group">
-                <label for="decrypt_password">Download / Decryption Password</label>
-                <div class="password-wrap">
-                    <input id="decrypt_password" name="decrypt_password" type="password" placeholder="Separate password for decrypting files" required>
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="togglePassword('decrypt_password', this)">Show</button>
-                </div>
+            <p class="muted" style="margin:0; font-size:0.94rem;">
+                Registration automatically provisions two personal asymmetric key pairs and anchors your identity on the blockchain.
+            </p>
+            <ul class="feature-checklist">
+                <li>
+                    <span class="chk-dot">1</span>
+                    <span><strong>RSA-2048 OAEP Key Pair:</strong> Protects your per-file AES-256-GCM encryption keys and enables secure sharing.</span>
+                </li>
+                <li>
+                    <span class="chk-dot">2</span>
+                    <span><strong>ECDSA P-256 Signing Pair:</strong> Cryptographically signs every action you perform into the audit ledger.</span>
+                </li>
+                <li>
+                    <span class="chk-dot">3</span>
+                    <span><strong>Dual-Password Separation:</strong> Separate Login and Download/Decryption passwords enforce Zero-Trust defense-in-depth.</span>
+                </li>
+            </ul>
+        </div>
+
+        <div>
+            <div class="auth-brand" style="text-align:left;">
+                <h1>Create Vault Account</h1>
+                <p>Auto-generates RSA-2048 &amp; ECDSA P-256 keys on signup</p>
             </div>
-            <button type="submit" class="btn" style="width:100%;">Register &amp; Generate Keys</button>
-        </form>
-        <p class="muted" style="text-align:center; margin:16px 0 0;">
-            Already have an account? <a href="{{ url_for('login') }}">Sign in</a>
-        </p>
+
+            {{ render_flashes() }}
+
+            <div class="card card-shaded">
+                <form method="POST">
+                    <div class="form-group">
+                        <label for="username">Username</label>
+                        <input id="username" name="username" type="text" placeholder="Choose a unique username" required autofocus>
+                    </div>
+                    <div class="grid grid-2" style="gap:12px;">
+                        <div class="form-group" style="margin-bottom:12px;">
+                            <label for="email">Email Address</label>
+                            <input id="email" name="email" type="email" placeholder="you@example.com" required>
+                        </div>
+                        <div class="form-group" style="margin-bottom:12px;">
+                            <label for="phone">Phone (optional)</label>
+                            <input id="phone" name="phone" type="text" placeholder="+91XXXXXXXXXX">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="password">Login Password</label>
+                        <div class="password-wrap">
+                            <input id="password" name="password" type="password" placeholder="Minimum 6 characters" required>
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="togglePassword('password', this)">Show</button>
+                        </div>
+                        <div data-strength-for="password">
+                            <div class="strength-bar"><div class="strength-fill"></div></div>
+                            <div class="strength-label"></div>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="decrypt_password">Download / Decryption Password (must differ)</label>
+                        <div class="password-wrap">
+                            <input id="decrypt_password" name="decrypt_password" type="password" placeholder="Separate secret for unlocking files" required>
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="togglePassword('decrypt_password', this)">Show</button>
+                        </div>
+                        <div data-strength-for="decrypt_password">
+                            <div class="strength-bar"><div class="strength-fill"></div></div>
+                            <div class="strength-label"></div>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn" style="width:100%;">Register &amp; Generate Cryptographic Keys</button>
+                </form>
+                <p class="muted" style="text-align:center; margin:16px 0 0; font-weight:600;">
+                    Already have a vault? <a href="{{ url_for('login') }}">Sign in</a>
+                </p>
+            </div>
+        </div>
     </div>
 </div>
 {% endblock %}

@@ -1,0 +1,203 @@
+{% extends "base.html" %}
+{% from "_macros.html" import action_badge, cyber_shield_emblem %}
+{% block title %}Security Command Center{% endblock %}
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Cyber Security Command Center</h1>
+        <p>Live security posture telemetry, Emergency Vault Panic Lock, threat defense logs, and credential hardening.</p>
+    </div>
+    <div class="actions-row">
+        <a href="{{ url_for('keys') }}" class="btn btn-secondary">RSA Key Rotation</a>
+        <a href="{{ url_for('blockchain_view') }}" class="btn">Audit Ledger</a>
+    </div>
+</div>
+
+<!-- Posture Hero & Emergency Vault Lock -->
+<div class="grid grid-2" style="margin-bottom:20px;">
+    <div class="card card-shaded" style="margin-bottom:0;">
+        <div style="display:flex; align-items:center; gap:20px; flex-wrap:wrap;">
+            <div class="posture-gauge">
+                <svg viewBox="0 0 112 112">
+                    <defs>
+                        <linearGradient id="skyGaugeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stop-color="#38bdf8"/>
+                            <stop offset="100%" stop-color="#0284c7"/>
+                        </linearGradient>
+                    </defs>
+                    <circle class="gauge-track" cx="56" cy="56" r="46"/>
+                    <circle class="gauge-fill" cx="56" cy="56" r="46" data-score="{{ posture.score }}"/>
+                </svg>
+                <div class="posture-score-text">
+                    <div class="posture-score-num">{{ posture.score }}</div>
+                    <div class="posture-score-grade">GRADE {{ posture.grade }}</div>
+                </div>
+            </div>
+            <div style="flex:1; min-width:200px;">
+                <h2 style="margin:0 0 6px;">Vault Security Posture</h2>
+                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
+                    <span class="badge {{ 'badge-success' if posture.chain_valid else 'badge-danger' }}">
+                        Ledger {{ 'Verified' if posture.chain_valid else 'Alert' }}
+                    </span>
+                    <span class="badge badge-info">{{ posture.aes_gcm_count }}/{{ posture.total_files }} AES-256-GCM</span>
+                    <span class="badge {{ 'badge-warning' if posture.total_threats else 'badge-success' }}">
+                        {{ posture.total_threats }} Threat Event(s)
+                    </span>
+                </div>
+                <ul style="margin:0; padding-left:18px; color:var(--text-secondary); font-size:0.86rem;">
+                    {% for rec in posture.recommendations %}
+                        <li style="margin-bottom:4px;">{{ rec }}</li>
+                    {% endfor %}
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <div class="card" style="margin-bottom:0; border-color:{{ 'var(--danger-border)' if posture.vault_locked else 'var(--border)' }};">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:14px; margin-bottom:12px;">
+            <div>
+                <h2 style="margin:0 0 4px;">Emergency Vault Panic Lock</h2>
+                <span class="muted">Instantly freeze all shared downloads &amp; revoke active ephemeral links.</span>
+            </div>
+            {{ cyber_shield_emblem(posture.vault_locked) }}
+        </div>
+
+        {% if posture.vault_locked %}
+            <div class="flash flash-error" style="margin-bottom:14px;">
+                <span><strong>VAULT LOCK ACTIVE:</strong> All shared recipient access and external share links are frozen.</span>
+            </div>
+            <form method="POST" action="{{ url_for('toggle_vault_lock') }}">
+                <input type="hidden" name="mode" value="unlock">
+                <div class="form-group">
+                    <label for="unlock_pwd">Verify Download / Decryption Password to Unlock</label>
+                    <input id="unlock_pwd" type="password" name="decrypt_password" placeholder="Enter decryption password" required>
+                </div>
+                <button type="submit" class="btn btn-success" style="width:100%;">Verify &amp; Lift Emergency Lock</button>
+            </form>
+        {% else %}
+            <p class="muted" style="margin-top:0;">
+                Suspect unauthorized sharing or link leakage? Activate Panic Lock to immediately block every external recipient and burn active share links while keeping your own access intact.
+            </p>
+            <form method="POST" action="{{ url_for('toggle_vault_lock') }}" onsubmit="return confirm('Activate Emergency Vault Lock? All active ephemeral links will be revoked and shared downloads frozen.');">
+                <input type="hidden" name="mode" value="lock">
+                <button type="submit" class="btn btn-danger" style="width:100%;">Activate Emergency Vault Lock</button>
+            </form>
+        {% endif %}
+    </div>
+</div>
+
+<!-- Threat Intelligence & Credential Hardening -->
+<div class="grid grid-2" style="margin-bottom:20px;">
+    <div class="card" style="margin-bottom:0;">
+        <h2>Threat &amp; Anomaly Feed ({{ posture.recent_threats|length }})</h2>
+        {% if posture.recent_threats %}
+            <div style="display:grid; gap:10px;">
+                {% for blk in posture.recent_threats %}
+                <div style="padding:11px 13px; border-radius:12px; background:var(--danger-bg); border:1px solid var(--danger-border); font-size:0.85rem;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <span><strong>Block #{{ blk.index }}</strong> {{ action_badge(blk.action) }}</span>
+                        <span class="muted">{{ blk.timestamp|short_time }}</span>
+                    </div>
+                    <div style="margin-top:5px;">
+                        <strong>Actor:</strong> {{ blk.actor }} &bull; <strong>Target:</strong> {{ blk.filename }}
+                    </div>
+                    <div class="muted" style="margin-top:3px;">{{ blk.details }}</div>
+                </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <div class="empty" style="padding:26px 12px;">
+                <span class="badge badge-success" style="margin-bottom:8px;">All Clear</span>
+                <p style="margin:6px 0 0;">Zero unauthorized access attempts or tampering anomalies recorded on the blockchain.</p>
+            </div>
+        {% endif %}
+    </div>
+
+    <div class="card" style="margin-bottom:0;">
+        <h2>Update Zero-Trust Passwords</h2>
+        <p class="muted" style="margin-top:0;">Rotate your Login Password or separate File Decryption Password at any time. Changes are audited on-chain.</p>
+        <form method="POST" action="{{ url_for('update_passwords') }}">
+            <div class="form-group">
+                <label for="pwd_target">Credential to Update</label>
+                <select id="pwd_target" name="target">
+                    <option value="login">Login Password</option>
+                    <option value="decrypt">Download / Decryption Password</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="cur_pwd">Current Password</label>
+                <input id="cur_pwd" type="password" name="current_password" placeholder="Enter current password" required>
+            </div>
+            <div class="form-group">
+                <label for="sec_new_pwd">New Password (min 6 characters)</label>
+                <div class="password-wrap">
+                    <input id="sec_new_pwd" type="password" name="new_password" placeholder="Enter strong new password" required>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="togglePassword('sec_new_pwd', this)">Show</button>
+                </div>
+                <div data-strength-for="sec_new_pwd">
+                    <div class="strength-bar"><div class="strength-fill"></div></div>
+                    <div class="strength-label"></div>
+                </div>
+            </div>
+            <button type="submit" class="btn" style="width:100%;">Update Credential &amp; Seal Block</button>
+        </form>
+    </div>
+</div>
+
+<!-- Ephemeral Share Link Audit Table -->
+<div class="card">
+    <h2>Ephemeral &amp; Burn-After-Reading Share Links ({{ enriched_links|length }})</h2>
+    {% if enriched_links %}
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>File</th>
+                    <th>Mode</th>
+                    <th>Uses</th>
+                    <th>Expires</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in enriched_links %}
+                {% set lnk = item.link %}
+                {% set f = item.file %}
+                {% set expired = lnk.expires_at|is_expired %}
+                <tr>
+                    <td><strong>{{ f.filename }}</strong></td>
+                    <td>
+                        {{ 'Burn After Read' if lnk.burn_after_read else 'Multi-Download' }}
+                        {% if lnk.passcode_hash %}<span class="badge badge-info">Passphrase</span>{% endif %}
+                    </td>
+                    <td>{{ lnk.download_count }} / {{ lnk.max_downloads }}</td>
+                    <td class="muted">{{ lnk.expires_at|short_time }}</td>
+                    <td>
+                        {% if lnk.revoked %}
+                            <span class="badge badge-danger">{{ 'BURNED' if lnk.download_count >= lnk.max_downloads else 'REVOKED' }}</span>
+                        {% elif expired %}
+                            <span class="badge badge-muted">EXPIRED</span>
+                        {% else %}
+                            <span class="badge badge-success">ACTIVE</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if not lnk.revoked and not expired %}
+                        <form method="POST" action="{{ url_for('revoke_share_link', link_id=lnk.id) }}" style="margin:0;">
+                            <button type="submit" class="btn btn-ghost-danger btn-sm">Revoke</button>
+                        </form>
+                        {% else %}
+                            <span class="muted">&mdash;</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+        <div class="empty">No ephemeral share links created yet. Generate one from any file on the Files page.</div>
+    {% endif %}
+</div>
+{% endblock %}

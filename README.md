@@ -1,22 +1,27 @@
-# VaultChain — Securing Data Using Blockchain & RSA Encryption
+# VaultChain v2 — Zero-Trust Encrypted Cloud Storage & Blockchain Audit Ledger
 
-A two-layer secure cloud storage platform built with Python, Flask, SQLite, hybrid RSA-2048 encryption, ECDSA digital signatures, SHA-256 hashing, and a tamper-evident blockchain audit ledger.
+A next-generation secure cloud storage platform for **Web & Mobile (PWA)** built with Python, Flask, SQLAlchemy, **AES-256-GCM AEAD + RSA-2048 OAEP** hybrid encryption, **ECDSA P-256** digital signatures, **SHA-256 + Merkle Root** blockchain verification, **Burn-After-Reading** share links, **Emergency Vault Panic Lock**, and **Zero-Downtime RSA Key Rotation**.
 
-## How It Works
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the complete System Architecture, Entity-Relationship Model, Cryptographic Model, and End-to-End Flow Diagrams.
 
-### Layer 1: RSA-2048 Data Confidentiality
-- Every registered user receives an **RSA-2048** key pair (for key encapsulation) and an **ECDSA P-256 (SECP256R1)** key pair (for signing blockchain transactions).
-- Before upload, each file is fingerprinted with **SHA-256** and encrypted with a unique symmetric key (Fernet). That key is then encrypted with the owner's **RSA-2048 public key** (OAEP with SHA-256).
-- Only ciphertext (`.enc`) is uploaded to cloud storage (Firebase Cloud Storage, with automatic local encrypted fallback if offline or unconfigured).
+## Security Architecture
 
-### Layer 2: Blockchain Audit Ledger & Permission-Based Sharing
-- Every security event (`USER_REGISTER`, `FILE_UPLOAD`, `ACCESS_GRANTED`, `KEY_REQUESTED`, `KEY_APPROVED`, `KEY_DENIED`, `ACCESS_REVOKED`, `FILE_DOWNLOAD`, `DOWNLOAD_DENIED`, `INTEGRITY_CHECK_FAILED`) is recorded as a block linked by **SHA-256** hashes and signed with the actor's **ECDSA** private key.
-- Sharing workflow:
-  1. The owner authorizes a registered user for a file (`AUTHORIZED`).
-  2. The recipient requests the decryption key (`KEY_REQUESTED`).
-  3. The owner approves the request, re-encrypting the file key with the **recipient's RSA-2048 public key** (`APPROVED`).
-  4. The recipient verifies their download password + OTP, decrypts using their own RSA private key, and the platform verifies the file's **SHA-256 hash** against the blockchain before releasing the download.
-  5. Owners can revoke access at any time (`REVOKED`), clearing the issued key.
+### Layer 1: Hybrid AES-256-GCM + RSA-2048 Confidentiality
+- Every registered user receives an **RSA-2048** key pair (key encapsulation) and an **ECDSA P-256 (SECP256R1)** key pair (non-repudiable blockchain signatures).
+- Browser **WebCrypto** computes a pre-flight **SHA-256** hash before upload so transit tampering is rejected immediately.
+- Files are sealed with a fresh **256-bit AES-GCM** key, 96-bit CSPRNG nonce, and owner/filename Associated Authenticated Data (AAD), then the DEK is wrapped with **RSA-2048 OAEP-SHA256** (with seamless backward decryption for legacy Fernet blobs).
+- Only ciphertext (`.enc`) is uploaded to cloud storage (**Supabase → Firebase → Local Encrypted Vault** fallback).
+
+### Layer 2: ECDSA-Signed Blockchain Audit Ledger & Merkle Proof
+- Every security event (`USER_REGISTER`, `FILE_UPLOAD`, `ACCESS_GRANTED`, `KEY_REQUESTED`, `KEY_APPROVED`, `KEY_DENIED`, `ACCESS_REVOKED`, `FILE_DOWNLOAD`, `FILE_DELETED`, `SHARE_LINK_CREATED`, `SHARE_LINK_ACCESSED`, `SHARE_LINK_BURNED`, `SHARE_LINK_REVOKED`, `VAULT_LOCKED`, `VAULT_UNLOCKED`, `RSA_KEY_ROTATED`, `CREDENTIALS_UPDATED`, `LOGIN_FAILED`, `DOWNLOAD_DENIED`, `INTEGRITY_CHECK_FAILED`) is SHA-256 hash-chained and ECDSA-signed.
+- Live **Merkle Root** calculation and animated one-click chain verification via `/api/blockchain/verify`.
+
+### Layer 3: Next-Gen Zero-Trust Controls
+- **Cyber Security Command Center (`/security`)**: Real-time 0–100 Security Posture Score, anomaly feed, and credential rotation.
+- **Emergency Vault Panic Lock**: One-click freeze of all external shared downloads and immediate revocation of active ephemeral links.
+- **Zero-Trust Ephemeral / Burn-After-Reading Links (`/s/<token>`)**: Time-limited, optional passphrase-protected links that self-destruct after use.
+- **Zero-Downtime RSA-2048 Key Rotation (`/keys`)**: Generates a fresh RSA-2048 pair and atomically re-wraps all DEKs without touching ciphertext or breaking ECDSA audit history.
+- **Responsive Web + Installable Mobile PWA**: Light pearl-white & sky-blue theme with cybersecurity animations, mobile bottom navigation bar, floating upload action button, and slide-over drawer.
 
 ## Local Setup
 
@@ -28,23 +33,14 @@ A two-layer secure cloud storage platform built with Python, Flask, SQLite, hybr
    ```powershell
    pip install -r requirements.txt
    ```
-3. (Optional) Configure environment variables:
-   - `FLASK_SECRET_KEY` — secret key for Flask sessions
-   - `MAIL_USERNAME` / `MAIL_PASSWORD` — Gmail SMTP credentials for email OTP (downloads & password resets) and alert emails
-   - `USE_LOCAL_STORAGE=1` — store encrypted blobs in `local_cloud_storage/` instead of Firebase
-4. Start the app:
+3. Start the app:
    ```powershell
    python app.py
    ```
-5. Open `http://127.0.0.1:5000` in your browser.
-
-## Key Modules
-- `app.py` — Flask routes, permission workflow, cloud storage adapter, OTP & download verification
-- `blockchain.py` — SHA-256 hash chaining, ECDSA signing, and full chain integrity verifier
-- `crypto_utils.py` — RSA-2048 OAEP encryption, Fernet hybrid encryption, ECDSA P-256 signing, SHA-256 helpers
-- `models.py` — SQLAlchemy models (`User`, `FileRecord`, `FilePermission`, `Block`)
-- `templates/` — Responsive UI including Dashboard, Upload, Files & Sharing, Access Requests, Keys, and Blockchain Explorer
+4. Open `http://127.0.0.1:5000` on desktop or mobile browser.
 
 ## API Endpoints
-- `GET /api/blockchain` — JSON export of the full ledger with per-block verification checks (login required)
-- `GET /api/blockchain/verify` — JSON chain integrity status check (login required)
+- `GET /api/blockchain` — Full ledger JSON export with Merkle root and per-block verification checks
+- `GET /api/blockchain/verify` — Live cryptographic chain & Merkle root verification
+- `GET /api/security/status` — Real-time Vault Security Posture & threat telemetry JSON
+- `GET /health` — Backend, storage, and cipher suite health check

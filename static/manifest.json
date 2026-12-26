@@ -1,0 +1,18 @@
+{
+  "name": "VaultChain — Quantum-Ready Secure Cloud Vault",
+  "short_name": "VaultChain",
+  "description": "Zero-Trust AES-256-GCM + RSA-2048 Encrypted Cloud Storage with ECDSA-Signed Blockchain Audit Ledger",
+  "start_url": "/dashboard",
+  "display": "standalone",
+  "background_color": "#F4F9FF",
+  "theme_color": "#0284C7",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/static/icons/vaultchain-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

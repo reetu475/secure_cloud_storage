@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% from "_macros.html" import render_flashes, cyber_shield_emblem %}
+{% block title %}Zero-Trust Secure Transfer{% endblock %}
+{% block shell %}
+<div class="auth-page">
+    <div class="auth-shell" style="max-width:520px;">
+        <div class="auth-brand">
+            <div style="display:flex; justify-content:center;">
+                {{ cyber_shield_emblem(status != 'active') }}
+            </div>
+            <h1>VaultChain Secure Drop</h1>
+            <p>Zero-Trust Ephemeral Encrypted File Transfer</p>
+        </div>
+
+        {{ render_flashes() }}
+
+        <div class="card card-shaded" style="text-align:center;">
+            {% if status == 'active' %}
+                <span class="badge badge-info" style="margin-bottom:10px;">
+                    {{ 'Burn-After-Reading Link' if link.burn_after_read else 'Time-Limited Encrypted Link' }}
+                </span>
+                <h2 style="margin:0 0 6px; word-break:break-word;">{{ file_record.filename }}</h2>
+                <p class="muted" style="margin:0 0 16px;">
+                    {{ file_record.file_size|format_bytes }} &bull;
+                    Shared by <strong>{{ file_record.owner_username }}</strong> &bull;
+                    {{ link.max_downloads - link.download_count }} download(s) remaining
+                </p>
+
+                <div style="text-align:left; background:#ffffff; border:1px solid var(--border); border-radius:12px; padding:12px 14px; margin-bottom:16px; font-size:0.84rem;">
+                    <div class="stat-label" style="margin-bottom:4px;">Blockchain-Anchored SHA-256 Proof</div>
+                    <code>{{ file_record.sha256_hash }}</code>
+                    <div class="muted" style="margin-top:6px;">Expires: {{ link.expires_at|short_time }}</div>
+                </div>
+
+                <form method="POST" style="text-align:left;">
+                    {% if link.passcode_hash %}
+                    <div class="form-group">
+                        <label for="passcode">Required Link Passphrase</label>
+                        <div class="password-wrap">
+                            <input id="passcode" type="password" name="passcode" placeholder="Enter passphrase provided by sender" required autofocus>
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="togglePassword('passcode', this)">Show</button>
+                        </div>
+                    </div>
+                    {% endif %}
+                    <button type="submit" class="btn" style="width:100%;">
+                        Verify SHA-256 &amp; Decrypt Download
+                    </button>
+                </form>
+
+                {% if link.burn_after_read %}
+                <p class="muted" style="margin:12px 0 0; font-size:0.8rem;">
+                    Notice: This link self-destructs immediately after download and logs the access on the blockchain.
+                </p>
+                {% endif %}
+            {% elif status == 'burned' %}
+                <span class="badge badge-warning" style="margin-bottom:10px;">Self-Destructed</span>
+                <h2>Link Already Burned</h2>
+                <p class="muted">This one-time zero-trust link has already been redeemed and permanently burned.</p>
+            {% elif status == 'locked' %}
+                <span class="badge badge-danger" style="margin-bottom:10px;">Emergency Lock</span>
+                <h2>Vault Temporarily Frozen</h2>
+                <p class="muted">The file owner activated Emergency Vault Lock. External access is currently blocked.</p>
+            {% elif status == 'expired' %}
+                <span class="badge badge-muted" style="margin-bottom:10px;">Expired</span>
+                <h2>Transfer Window Closed</h2>
+                <p class="muted">This ephemeral share link has expired. Ask the owner to generate a new link.</p>
+            {% elif status == 'revoked' %}
+                <span class="badge badge-danger" style="margin-bottom:10px;">Revoked</span>
+                <h2>Access Revoked</h2>
+                <p class="muted">The owner has revoked this share link.</p>
+            {% else %}
+                <span class="badge badge-danger" style="margin-bottom:10px;">Not Found</span>
+                <h2>Invalid Secure Link</h2>
+                <p class="muted">This VaultChain share link does not exist or has been cryptographically shredded.</p>
+            {% endif %}
+
+            <div style="margin-top:18px;">
+                <a href="{{ url_for('login') }}" class="btn btn-secondary btn-sm">Go to VaultChain Sign In</a>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
