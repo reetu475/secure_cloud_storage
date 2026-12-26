@@ -117,9 +117,9 @@ def ensure_genesis_block():
 
 def add_block(action, actor, filename, file_hash, details="", signer_user=None):
     """Append a new tamper-evident, ECDSA-signed block to the blockchain."""
-    ensure_genesis_block()
-
     last_block = Block.query.order_by(Block.index.desc()).first()
+    if last_block is None:
+        last_block = ensure_genesis_block()
     index = (last_block.index + 1) if last_block else 0
     previous_hash = last_block.block_hash if last_block else GENESIS_HASH
     timestamp = datetime.now(timezone.utc).isoformat()
@@ -163,11 +163,17 @@ def add_block(action, actor, filename, file_hash, details="", signer_user=None):
     return block
 
 
-def verify_blockchain():
-    """Verify hash integrity, chain linkage, and ECDSA signatures across all blocks."""
-    ensure_genesis_block()
+def verify_blockchain_with_blocks():
+    """Verify hash integrity, chain linkage, and ECDSA signatures across all blocks.
+
+    Returns (is_valid, issues, block_checks, blocks) so callers avoid redundant Block queries.
+    """
     blocks = Block.query.order_by(Block.index.asc()).all()
-    users = {u.username: u for u in User.query.all()}
+    if not blocks:
+        blocks = [ensure_genesis_block()]
+    user_ecdsa_keys = dict(
+        db.session.query(User.username, User.ecdsa_public_key).all()
+    )
 
     issues = []
     block_checks = {}
@@ -213,7 +219,7 @@ def verify_blockchain():
             sig_ok = block.signature == expected_sig
             sig_type = "SYSTEM"
         else:
-            signer = users.get(block.actor)
+            ecdsa_pub = user_ecdsa_keys.get(block.actor)
             signable = build_signable_payload(
                 block.index,
                 block.timestamp,
@@ -224,10 +230,8 @@ def verify_blockchain():
                 block.details,
                 block.previous_hash,
             )
-            if signer and signer.ecdsa_public_key:
-                sig_ok = verify_signature(
-                    signable, block.signature, signer.ecdsa_public_key
-                )
+            if ecdsa_pub:
+                sig_ok = verify_signature(signable, block.signature, ecdsa_pub)
                 sig_type = "ECDSA"
             else:
                 expected_sys_sig = sha256_hash(f"SYSTEM:{signable}")
@@ -248,7 +252,13 @@ def verify_blockchain():
             "valid": index_ok and link_ok and hash_ok and sig_ok,
         }
 
-    return len(issues) == 0, issues, block_checks
+    return len(issues) == 0, issues, block_checks, blocks
+
+
+def verify_blockchain():
+    """Verify hash integrity, chain linkage, and ECDSA signatures across all blocks."""
+    is_valid, issues, block_checks, _ = verify_blockchain_with_blocks()
+    return is_valid, issues, block_checks
 
 
 def get_recorded_file_hash(owner_username, filename, expected_hash=None):

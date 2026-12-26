@@ -1,20 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
   <defs>
     <linearGradient id="skyBg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#E0F2FE"/>
-      <stop offset="50%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#0284C7"/>
+      <stop offset="0%" stop-color="#EFF8FF"/>
+      <stop offset="50%" stop-color="#7DD3FC"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
     </linearGradient>
     <linearGradient id="shieldGlass" x1="64" y1="22" x2="64" y2="106" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
-      <stop offset="100%" stop-color="#E0F2FE" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#EFF8FF" stop-opacity="0.94"/>
     </linearGradient>
   </defs>
   <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#skyBg)"/>
-  <circle cx="64" cy="64" r="46" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="6 6"/>
+  <circle cx="64" cy="64" r="46" stroke="#FFFFFF" stroke-opacity="0.4" stroke-width="2" stroke-dasharray="6 6"/>
   <path d="M64 22L98 35V62C98 83.5 83.5 100.5 64 107C44.5 100.5 30 83.5 30 62V35L64 22Z" fill="url(#shieldGlass)"/>
-  <rect x="51" y="59" width="26" height="22" rx="6" fill="#0284C7"/>
-  <path d="M56 59V52C56 47.6 59.6 44 64 44C68.4 44 72 47.6 72 52V59" stroke="#0284C7" stroke-width="4.5" stroke-linecap="round"/>
+  <rect x="51" y="59" width="26" height="22" rx="6" fill="#28A6E2"/>
+  <path d="M56 59V52C56 47.6 59.6 44 64 44C68.4 44 72 47.6 72 52V59" stroke="#28A6E2" stroke-width="4.5" stroke-linecap="round"/>
   <circle cx="64" cy="69" r="3.2" fill="#FFFFFF"/>
   <path d="M64 72V76" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"/>
 </svg>

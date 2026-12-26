@@ -1,8 +1,10 @@
+import gzip
 import io
 import json
 import mimetypes
 import os
 import ssl
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -10,19 +12,13 @@ from functools import wraps
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import requests
-
-try:
-    import firebase_admin
-    from firebase_admin import credentials, storage
-except ImportError:
-    firebase_admin = None
-    credentials = None
-    storage = None
+from requests.adapters import HTTPAdapter
 
 from flask import (
     Flask,
     Response,
     flash,
+    g,
     jsonify,
     make_response,
     redirect,
@@ -34,7 +30,7 @@ from flask import (
     url_for,
 )
 from flask_mail import Mail, Message
-from sqlalchemy import inspect, text
+from sqlalchemy import event, inspect, text
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
@@ -44,6 +40,7 @@ from blockchain import (
     ensure_genesis_block,
     get_recorded_file_hash,
     verify_blockchain,
+    verify_blockchain_with_blocks,
 )
 from crypto_utils import (
     decrypt_file_with_rsa,
@@ -131,6 +128,9 @@ def _normalize_db_uri(uri):
                 cleaned_params.append((k, v))
         uri = urlunsplit(parts._replace(query=urlencode(cleaned_params)))
         engine_options["pool_pre_ping"] = True
+        engine_options["pool_recycle"] = 300
+        engine_options["pool_size"] = 5
+        engine_options["max_overflow"] = 10
         if sslmode != "disable":
             ssl_ctx = ssl.create_default_context()
             ssl_ctx.check_hostname = True
@@ -154,6 +154,19 @@ if db_engine_options:
     app.config["SQLALCHEMY_ENGINE_OPTIONS"] = db_engine_options
 db.init_app(app)
 
+if db_uri.startswith("sqlite:"):
+    with app.app_context():
+        @event.listens_for(db.engine, "connect")
+        def _set_sqlite_pragmas(dbapi_conn, _connection_record):
+            cursor = dbapi_conn.cursor()
+            try:
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
+                cursor.execute("PRAGMA cache_size=-16000")
+                cursor.execute("PRAGMA temp_store=MEMORY")
+            finally:
+                cursor.close()
+
 # ---------------- MAIL CONFIG ----------------
 app.config["MAIL_SERVER"] = (
     os.getenv("MAIL_SERVER", "smtp.gmail.com").strip() or "smtp.gmail.com"
@@ -165,9 +178,10 @@ except ValueError:
 app.config["MAIL_USE_TLS"] = True
 app.config["MAIL_USERNAME"] = os.getenv("MAIL_USERNAME", "")
 app.config["MAIL_PASSWORD"] = os.getenv("MAIL_PASSWORD", "")
+app.config["MAIL_TIMEOUT"] = 8
 mail = Mail(app)
 
-# ---------------- SUPABASE CLOUD STORAGE ----------------
+# ---------------- SUPABASE CLOUD STORAGE (POOLED HTTP SESSION) ----------------
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 SUPABASE_BUCKET = os.getenv("SUPABASE_BUCKET", "vaultchain-files").strip()
@@ -178,25 +192,87 @@ supabase_enabled = bool(
     and SUPABASE_SERVICE_ROLE_KEY != "your-supabase-service-role-key"
 )
 
-# ---------------- FIREBASE CLOUD STORAGE ----------------
+_supabase_http = requests.Session()
+_supabase_adapter = HTTPAdapter(pool_connections=10, pool_maxsize=20)
+_supabase_http.mount("https://", _supabase_adapter)
+_supabase_http.mount("http://", _supabase_adapter)
+
+# ---------------- FIREBASE CLOUD STORAGE (LAZY LOADED) ----------------
+_firebase_creds_json = os.getenv("FIREBASE_CREDENTIALS_JSON", "").strip()
+_firebase_configured = bool(
+    os.getenv("USE_LOCAL_STORAGE", "0") != "1"
+    and (_firebase_creds_json or os.path.exists(FIREBASE_KEY_PATH))
+)
+_firebase_init_lock = threading.Lock()
+_firebase_init_attempted = False
 bucket = None
-firebase_creds_json = os.getenv("FIREBASE_CREDENTIALS_JSON", "").strip()
-if (
-    firebase_admin is not None
-    and os.getenv("USE_LOCAL_STORAGE", "0") != "1"
-    and (firebase_creds_json or os.path.exists(FIREBASE_KEY_PATH))
-):
-    try:
-        if firebase_creds_json:
-            cred = credentials.Certificate(json.loads(firebase_creds_json))
-        else:
-            cred = credentials.Certificate(FIREBASE_KEY_PATH)
-        if not firebase_admin._apps:
-            firebase_admin.initialize_app(cred, {"storageBucket": FIREBASE_BUCKET})
-        bucket = storage.bucket()
-    except Exception as exc:
-        print(f"[storage] Firebase initialization failed, using local fallback: {exc}")
-        bucket = None
+
+
+def _get_firebase_bucket():
+    """Lazily import and initialize Firebase Admin only when actually needed."""
+    global bucket, _firebase_init_attempted
+    if bucket is not None or _firebase_init_attempted or not _firebase_configured:
+        return bucket
+    with _firebase_init_lock:
+        if bucket is not None or _firebase_init_attempted:
+            return bucket
+        _firebase_init_attempted = True
+        try:
+            import firebase_admin
+            from firebase_admin import credentials, storage
+
+            if _firebase_creds_json:
+                cred = credentials.Certificate(json.loads(_firebase_creds_json))
+            else:
+                cred = credentials.Certificate(FIREBASE_KEY_PATH)
+            if not firebase_admin._apps:
+                firebase_admin.initialize_app(cred, {"storageBucket": FIREBASE_BUCKET})
+            bucket = storage.bucket()
+        except Exception as exc:
+            print(f"[storage] Firebase initialization failed, using local fallback: {exc}")
+            bucket = None
+    return bucket
+
+
+# ---------------- SHORT-LIVED VERIFIED DOWNLOAD CACHE ----------------
+_download_cache_lock = threading.Lock()
+_verified_download_cache = {}
+_DOWNLOAD_CACHE_MAX_ITEMS = 12
+
+
+def _cache_verified_download(token, username, file_id, data):
+    """Temporarily cache verified decrypted bytes to avoid double cloud fetch + decryption."""
+    now = time.time()
+    with _download_cache_lock:
+        expired = [k for k, v in _verified_download_cache.items() if v["exp"] <= now]
+        for k in expired:
+            _verified_download_cache.pop(k, None)
+        while len(_verified_download_cache) >= _DOWNLOAD_CACHE_MAX_ITEMS:
+            oldest_key = min(
+                _verified_download_cache,
+                key=lambda k: _verified_download_cache[k]["exp"],
+            )
+            _verified_download_cache.pop(oldest_key, None)
+        _verified_download_cache[token] = {
+            "username": username,
+            "file_id": file_id,
+            "data": data,
+            "exp": now + DOWNLOAD_RECEIPT_TTL,
+        }
+
+
+def _get_cached_download(token, username, file_id):
+    now = time.time()
+    with _download_cache_lock:
+        entry = _verified_download_cache.get(token)
+        if not entry:
+            return None
+        if entry["exp"] <= now:
+            _verified_download_cache.pop(token, None)
+            return None
+        if entry["username"] != username or entry["file_id"] != file_id:
+            return None
+        return entry["data"]
 
 
 # ---------------- SCHEMA MIGRATION & KEY HELPERS ----------------
@@ -240,6 +316,25 @@ def ensure_schema_migrations():
                         text(f'ALTER TABLE "{table}" ADD COLUMN "{col_name}" {col_type}')
                     )
 
+        # Ensure high-impact lookup indexes exist for fast queries on SQLite & PostgreSQL
+        index_statements = (
+            'CREATE INDEX IF NOT EXISTS "ix_file_record_owner_username" ON "file_record" ("owner_username")',
+            'CREATE INDEX IF NOT EXISTS "ix_file_permission_file_id" ON "file_permission" ("file_id")',
+            'CREATE INDEX IF NOT EXISTS "ix_file_permission_owner_username" ON "file_permission" ("owner_username")',
+            'CREATE INDEX IF NOT EXISTS "ix_file_permission_shared_with" ON "file_permission" ("shared_with")',
+            'CREATE INDEX IF NOT EXISTS "ix_file_permission_status" ON "file_permission" ("status")',
+            'CREATE INDEX IF NOT EXISTS "ix_secure_share_link_file_id" ON "secure_share_link" ("file_id")',
+            'CREATE INDEX IF NOT EXISTS "ix_secure_share_link_owner_username" ON "secure_share_link" ("owner_username")',
+            'CREATE INDEX IF NOT EXISTS "ix_block_action" ON "block" ("action")',
+            'CREATE INDEX IF NOT EXISTS "ix_block_actor" ON "block" ("actor")',
+            'CREATE INDEX IF NOT EXISTS "ix_block_filename" ON "block" ("filename")',
+        )
+        for stmt in index_statements:
+            try:
+                conn.execute(text(stmt))
+            except Exception:
+                pass
+
 
 def ensure_user_keys(user):
     """Ensure a user has both RSA-2048 and ECDSA P-256 key pairs."""
@@ -279,12 +374,18 @@ def verify_decrypt_password(user, entered_password):
 
 
 def get_current_user():
+    if hasattr(g, "_current_user_loaded"):
+        return g._current_user
     username = session.get("user")
     if not username:
+        g._current_user_loaded = True
+        g._current_user = None
         return None
     user = User.query.filter_by(username=username).first()
     if user:
         ensure_user_keys(user)
+    g._current_user_loaded = True
+    g._current_user = user
     return user
 
 
@@ -385,7 +486,7 @@ def _supabase_headers(content_type=None):
 def _active_storage_mode():
     if supabase_enabled:
         return "Supabase Cloud Storage"
-    if bucket is not None:
+    if _firebase_configured:
         return "Firebase Cloud Storage"
     return "Local Encrypted Storage"
 
@@ -398,16 +499,19 @@ def upload_encrypted_blob(storage_path, encrypted_bytes):
             url = f"{SUPABASE_URL}/storage/v1/object/{SUPABASE_BUCKET}/{encoded_path}"
             headers = _supabase_headers("application/octet-stream")
             headers["x-upsert"] = "true"
-            resp = requests.post(url, headers=headers, data=encrypted_bytes, timeout=30)
+            resp = _supabase_http.post(
+                url, headers=headers, data=encrypted_bytes, timeout=(5, 30)
+            )
             if resp.status_code in (200, 201):
                 return "supabase"
             print(f"[storage] Supabase upload failed ({resp.status_code}): {resp.text}")
         except Exception as exc:
             print(f"[storage] Supabase upload failed, trying fallback: {exc}")
 
-    if bucket is not None and os.getenv("USE_LOCAL_STORAGE", "0") != "1":
+    fb_bucket = _get_firebase_bucket()
+    if fb_bucket is not None and os.getenv("USE_LOCAL_STORAGE", "0") != "1":
         try:
-            blob = bucket.blob(storage_path)
+            blob = fb_bucket.blob(storage_path)
             blob.upload_from_string(
                 encrypted_bytes, content_type="application/octet-stream"
             )
@@ -430,16 +534,18 @@ def download_encrypted_blob(file_record):
             f"{SUPABASE_URL}/storage/v1/object/authenticated/"
             f"{SUPABASE_BUCKET}/{encoded_path}"
         )
-        resp = requests.get(url, headers=_supabase_headers(), timeout=30)
+        resp = _supabase_http.get(url, headers=_supabase_headers(), timeout=(5, 30))
         if resp.status_code != 200:
             raise FileNotFoundError(
                 f"Supabase download failed ({resp.status_code}): {resp.text}"
             )
         return resp.content
 
-    if file_record.storage_backend == "firebase" and bucket is not None:
-        blob = bucket.blob(file_record.storage_path)
-        return blob.download_as_bytes()
+    if file_record.storage_backend == "firebase":
+        fb_bucket = _get_firebase_bucket()
+        if fb_bucket is not None:
+            blob = fb_bucket.blob(file_record.storage_path)
+            return blob.download_as_bytes()
 
     local_path = _safe_local_path(file_record.storage_path)
     if not os.path.exists(local_path):
@@ -456,13 +562,15 @@ def delete_encrypted_blob(file_record):
         if file_record.storage_backend == "supabase" and supabase_enabled:
             encoded_path = quote(file_record.storage_path, safe="/")
             url = f"{SUPABASE_URL}/storage/v1/object/{SUPABASE_BUCKET}/{encoded_path}"
-            requests.delete(url, headers=_supabase_headers(), timeout=20)
+            _supabase_http.delete(url, headers=_supabase_headers(), timeout=(5, 20))
             return True
-        if file_record.storage_backend == "firebase" and bucket is not None:
-            blob = bucket.blob(file_record.storage_path)
-            if blob.exists():
-                blob.delete()
-            return True
+        if file_record.storage_backend == "firebase":
+            fb_bucket = _get_firebase_bucket()
+            if fb_bucket is not None:
+                blob = fb_bucket.blob(file_record.storage_path)
+                if blob.exists():
+                    blob.delete()
+                return True
         local_path = _safe_local_path(file_record.storage_path)
         if os.path.exists(local_path):
             # Overwrite with random bytes before unlinking (local secure shred)
@@ -548,17 +656,22 @@ def decrypt_and_verify_file(actor_user, file_record, enc_key, private_pem, conte
 # ---------------- NOTIFICATION & FORMAT HELPERS ----------------
 
 
-def send_email_safe(subject, recipient, body):
-    """Send an email if SMTP credentials are configured; return True if sent."""
-    if not recipient:
-        return False
+def _is_mail_configured():
     mail_user = app.config["MAIL_USERNAME"].strip()
     mail_pass = app.config["MAIL_PASSWORD"].strip()
     placeholder_users = {"", "your-email@gmail.com"}
     placeholder_passes = {"", "your-16-char-app-password"}
-    if mail_user in placeholder_users or mail_pass in placeholder_passes:
+    return mail_user not in placeholder_users and mail_pass not in placeholder_passes
+
+
+def send_email_safe(subject, recipient, body):
+    """Send an email if SMTP credentials are configured; return True if sent."""
+    if not recipient:
+        return False
+    if not _is_mail_configured():
         print(f"[mail-disabled] To: {recipient} | Subject: {subject}\n{body}")
         return False
+    mail_user = app.config["MAIL_USERNAME"].strip()
     try:
         msg = Message(subject, sender=mail_user, recipients=[recipient])
         msg.body = body
@@ -567,6 +680,21 @@ def send_email_safe(subject, recipient, body):
     except Exception as exc:
         print(f"[mail-error] Failed to send email to {recipient}: {exc}")
         return False
+
+
+def send_email_async(subject, recipient, body):
+    """Dispatch non-blocking notification emails on a background thread so routes return instantly."""
+    if not recipient or not _is_mail_configured():
+        return
+    if IS_VERCEL:
+        send_email_safe(subject, recipient, body)
+        return
+
+    def _worker():
+        with app.app_context():
+            send_email_safe(subject, recipient, body)
+
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 def format_bytes(size):
@@ -625,28 +753,41 @@ def get_file_access(user, file_record):
     return None, None, perm, None
 
 
-def compute_security_posture(user, chain_valid, chain_issues):
+def compute_security_posture(
+    user,
+    chain_valid,
+    chain_issues,
+    my_files=None,
+    blocks=None,
+    pending_requests=None,
+):
     """Calculate a real-time 0-100 Vault Security Posture Score & threat telemetry."""
-    my_files = FileRecord.query.filter_by(owner_username=user.username).all()
+    if my_files is None:
+        my_files = FileRecord.query.filter_by(owner_username=user.username).all()
     aes_gcm_files = sum(
         1 for f in my_files if (f.encryption_algo or "").startswith("AES-256-GCM")
     )
     total_files = len(my_files)
     cipher_ratio = (aes_gcm_files / total_files) if total_files else 1.0
 
-    threat_actions = (
+    threat_actions = {
         "DOWNLOAD_DENIED",
         "INTEGRITY_CHECK_FAILED",
         "LOGIN_FAILED",
         "SHARE_LINK_DENIED",
-    )
-    threat_blocks = (
-        Block.query.filter(Block.action.in_(threat_actions))
-        .order_by(Block.index.desc())
-        .limit(10)
-        .all()
-    )
-    total_threats = Block.query.filter(Block.action.in_(threat_actions)).count()
+    }
+    if blocks is not None:
+        all_threat_blocks = [b for b in blocks if b.action in threat_actions]
+        total_threats = len(all_threat_blocks)
+        threat_blocks = list(reversed(all_threat_blocks[-10:]))
+    else:
+        threat_blocks = (
+            Block.query.filter(Block.action.in_(threat_actions))
+            .order_by(Block.index.desc())
+            .limit(10)
+            .all()
+        )
+        total_threats = Block.query.filter(Block.action.in_(threat_actions)).count()
 
     active_links = [
         lnk
@@ -655,9 +796,11 @@ def compute_security_posture(user, chain_valid, chain_issues):
         ).all()
         if not is_iso_expired(lnk.expires_at) and lnk.download_count < lnk.max_downloads
     ]
-    pending_requests = FilePermission.query.filter_by(
-        owner_username=user.username, status="KEY_REQUESTED"
-    ).count()
+    if pending_requests is None:
+        pending_requests = FilePermission.query.filter_by(
+            owner_username=user.username, status="KEY_REQUESTED"
+        ).count()
+    g._nav_pending_requests = pending_requests
 
     # Weighted posture score (out of 100)
     score = 0
@@ -756,15 +899,48 @@ def inject_nav_stats():
             "nav_user": None,
             "nav_vault_locked": False,
         }
-    user = User.query.filter_by(username=username).first()
-    pending_count = FilePermission.query.filter_by(
-        owner_username=username, status="KEY_REQUESTED"
-    ).count()
+    user = get_current_user()
+    if hasattr(g, "_nav_pending_requests"):
+        pending_count = g._nav_pending_requests
+    else:
+        pending_count = FilePermission.query.filter_by(
+            owner_username=username, status="KEY_REQUESTED"
+        ).count()
+        g._nav_pending_requests = pending_count
     return {
         "nav_pending_requests": pending_count,
         "nav_user": username,
         "nav_vault_locked": bool(user.vault_locked) if user else False,
     }
+
+
+@app.after_request
+def _optimize_http_response(response):
+    """Apply aggressive static caching for versioned assets and gzip compression for text payloads."""
+    if request.endpoint == "static" and request.args.get("v"):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+
+    if (
+        response.status_code == 200
+        and not response.direct_passthrough
+        and "Content-Encoding" not in response.headers
+        and "gzip" in request.headers.get("Accept-Encoding", "").lower()
+    ):
+        ctype = response.mimetype or ""
+        if ctype.startswith(("text/", "application/json", "application/javascript", "image/svg+xml")):
+            body = response.get_data()
+            if len(body) >= 1024:
+                compressed = gzip.compress(body, compresslevel=5)
+                if len(compressed) < len(body):
+                    response.set_data(compressed)
+                    response.headers["Content-Encoding"] = "gzip"
+                    response.headers["Content-Length"] = str(len(compressed))
+                    vary = response.headers.get("Vary", "")
+                    if "Accept-Encoding" not in vary:
+                        response.headers["Vary"] = (
+                            f"{vary}, Accept-Encoding" if vary else "Accept-Encoding"
+                        )
+    return response
 
 
 # ---------------- PWA ASSETS ----------------
@@ -1028,15 +1204,20 @@ def dashboard(user):
     pending_requests_count = FilePermission.query.filter_by(
         owner_username=user.username, status="KEY_REQUESTED"
     ).count()
-    total_blocks = Block.query.count()
-    chain_valid, chain_issues, _ = verify_blockchain()
-    recent_blocks = Block.query.order_by(Block.index.desc()).limit(6).all()
-    all_hashes = [
-        row[0]
-        for row in db.session.query(Block.block_hash).order_by(Block.index.asc()).all()
-    ]
-    merkle_root = compute_merkle_root(all_hashes)
-    posture = compute_security_posture(user, chain_valid, chain_issues)
+    g._nav_pending_requests = pending_requests_count
+
+    chain_valid, chain_issues, _, blocks = verify_blockchain_with_blocks()
+    total_blocks = len(blocks)
+    recent_blocks = list(reversed(blocks[-6:]))
+    merkle_root = compute_merkle_root([b.block_hash for b in blocks])
+    posture = compute_security_posture(
+        user,
+        chain_valid,
+        chain_issues,
+        my_files=my_files,
+        blocks=blocks,
+        pending_requests=pending_requests_count,
+    )
 
     return render_template(
         "dashboard.html",
@@ -1060,23 +1241,28 @@ def dashboard(user):
 @app.route("/security")
 @login_required
 def security_center(user):
-    chain_valid, chain_issues, _ = verify_blockchain()
-    posture = compute_security_posture(user, chain_valid, chain_issues)
-    all_hashes = [
-        row[0]
-        for row in db.session.query(Block.block_hash).order_by(Block.index.asc()).all()
-    ]
-    merkle_root = compute_merkle_root(all_hashes)
+    chain_valid, chain_issues, _, blocks = verify_blockchain_with_blocks()
+    posture = compute_security_posture(user, chain_valid, chain_issues, blocks=blocks)
+    merkle_root = compute_merkle_root([b.block_hash for b in blocks])
     share_links = (
         SecureShareLink.query.filter_by(owner_username=user.username)
         .order_by(SecureShareLink.id.desc())
         .all()
     )
-    enriched_links = []
-    for lnk in share_links:
-        rec = db.session.get(FileRecord, lnk.file_id)
-        if rec:
-            enriched_links.append({"link": lnk, "file": rec})
+    file_ids = {lnk.file_id for lnk in share_links}
+    files_map = (
+        {
+            f.id: f
+            for f in FileRecord.query.filter(FileRecord.id.in_(file_ids)).all()
+        }
+        if file_ids
+        else {}
+    )
+    enriched_links = [
+        {"link": lnk, "file": files_map[lnk.file_id]}
+        for lnk in share_links
+        if lnk.file_id in files_map
+    ]
 
     return render_template(
         "security.html",
@@ -1358,7 +1544,7 @@ def upload(user):
             signer_user=user,
         )
 
-        send_email_safe(
+        send_email_async(
             "File Encrypted & Recorded on VaultChain",
             user.email,
             (
@@ -1388,19 +1574,28 @@ def files(user):
         .all()
     )
 
-    permissions_by_file = {}
-    links_by_file = {}
-    for record in my_files:
-        permissions_by_file[record.id] = (
-            FilePermission.query.filter_by(file_id=record.id)
+    my_file_ids = [record.id for record in my_files]
+    permissions_by_file = {fid: [] for fid in my_file_ids}
+    links_by_file = {fid: [] for fid in my_file_ids}
+    if my_file_ids:
+        all_perms = (
+            FilePermission.query.filter(FilePermission.file_id.in_(my_file_ids))
             .order_by(FilePermission.updated_at.desc())
             .all()
         )
-        links_by_file[record.id] = (
-            SecureShareLink.query.filter_by(file_id=record.id, revoked=False)
+        for p in all_perms:
+            permissions_by_file[p.file_id].append(p)
+
+        all_links = (
+            SecureShareLink.query.filter(
+                SecureShareLink.file_id.in_(my_file_ids),
+                SecureShareLink.revoked.is_(False),
+            )
             .order_by(SecureShareLink.id.desc())
             .all()
         )
+        for lnk in all_links:
+            links_by_file[lnk.file_id].append(lnk)
 
     shared_perms = (
         FilePermission.query.filter_by(shared_with=user.username)
@@ -1408,23 +1603,42 @@ def files(user):
         .all()
     )
     shared_items = []
-    for perm in shared_perms:
-        record = db.session.get(FileRecord, perm.file_id)
-        if record:
-            owner = User.query.filter_by(username=record.owner_username).first()
-            shared_items.append(
-                {
-                    "permission": perm,
-                    "file": record,
-                    "owner_locked": bool(owner and owner.vault_locked),
-                }
+    if shared_perms:
+        shared_file_ids = {p.file_id for p in shared_perms}
+        shared_files_map = {
+            f.id: f
+            for f in FileRecord.query.filter(FileRecord.id.in_(shared_file_ids)).all()
+        }
+        owner_usernames = {f.owner_username for f in shared_files_map.values()}
+        owner_lock_map = (
+            dict(
+                db.session.query(User.username, User.vault_locked)
+                .filter(User.username.in_(owner_usernames))
+                .all()
             )
+            if owner_usernames
+            else {}
+        )
+        for perm in shared_perms:
+            record = shared_files_map.get(perm.file_id)
+            if record:
+                shared_items.append(
+                    {
+                        "permission": perm,
+                        "file": record,
+                        "owner_locked": bool(owner_lock_map.get(record.owner_username)),
+                    }
+                )
 
-    other_users = (
-        User.query.filter(User.username != user.username)
-        .order_by(User.username.asc())
-        .all()
-    )
+    other_users = [
+        {"username": uname, "email": email}
+        for uname, email in (
+            db.session.query(User.username, User.email)
+            .filter(User.username != user.username)
+            .order_by(User.username.asc())
+            .all()
+        )
+    ]
 
     return render_template(
         "files.html",
@@ -1578,7 +1792,7 @@ def request_key(user, file_id):
 
     owner = User.query.filter_by(username=file_record.owner_username).first()
     if owner:
-        send_email_safe(
+        send_email_async(
             "Decryption Key Request Pending",
             owner.email,
             (
@@ -1604,10 +1818,19 @@ def requests_page(user):
         .order_by(FilePermission.updated_at.desc())
         .all()
     )
+    file_ids = {p.file_id for p in perms}
+    files_map = (
+        {
+            f.id: f
+            for f in FileRecord.query.filter(FileRecord.id.in_(file_ids)).all()
+        }
+        if file_ids
+        else {}
+    )
     pending = []
     history = []
     for perm in perms:
-        record = db.session.get(FileRecord, perm.file_id)
+        record = files_map.get(perm.file_id)
         if not record:
             continue
         item = {"permission": perm, "file": record}
@@ -1616,6 +1839,7 @@ def requests_page(user):
         else:
             history.append(item)
 
+    g._nav_pending_requests = len(pending)
     return render_template("requests.html", user=user, pending=pending, history=history)
 
 
@@ -1659,7 +1883,7 @@ def approve_key(user, perm_id):
         signer_user=user,
     )
 
-    send_email_safe(
+    send_email_async(
         "Decryption Key Approved",
         recipient.email,
         (
@@ -2029,7 +2253,7 @@ def verify_otp(user):
             flash("Access revoked before download could complete.", "error")
             return redirect(url_for("files"))
 
-        ok_dec, _, actual_hash, err_msg, _ = decrypt_and_verify_file(
+        ok_dec, decrypted_data, actual_hash, err_msg, _ = decrypt_and_verify_file(
             user, file_record, enc_key, user.rsa_private_key, context_label="download"
         )
         if not ok_dec:
@@ -2051,7 +2275,7 @@ def verify_otp(user):
             signer_user=user,
         )
 
-        send_email_safe(
+        send_email_async(
             "File Decrypted & Verified on VaultChain",
             user.email,
             (
@@ -2066,9 +2290,10 @@ def verify_otp(user):
             ),
         )
 
-        # Issue a short-lived signed download receipt so both mobile & desktop get
-        # a verified cryptographic receipt UI + automatic file stream!
+        # Issue a short-lived signed download receipt and cache verified bytes so
+        # /download_blob/<token> streams immediately without re-downloading & re-decrypting!
         dl_token = generate_secure_token(16)
+        _cache_verified_download(dl_token, user.username, file_record.id, decrypted_data)
         session["verified_download"] = {
             "token": dl_token,
             "file_id": file_record.id,
@@ -2123,12 +2348,14 @@ def download_blob(user, token):
         flash("Access is no longer authorized.", "error")
         return redirect(url_for("files"))
 
-    ok, decrypted_data, _, err_msg, _ = decrypt_and_verify_file(
-        user, file_record, enc_key, user.rsa_private_key, context_label="stream_release"
-    )
-    if not ok:
-        flash(err_msg, "error")
-        return redirect(url_for("files"))
+    decrypted_data = _get_cached_download(token, user.username, file_record.id)
+    if decrypted_data is None:
+        ok, decrypted_data, _, err_msg, _ = decrypt_and_verify_file(
+            user, file_record, enc_key, user.rsa_private_key, context_label="stream_release"
+        )
+        if not ok:
+            flash(err_msg, "error")
+            return redirect(url_for("files"))
 
     return send_file(
         io.BytesIO(decrypted_data),
@@ -2143,35 +2370,32 @@ def download_blob(user, token):
 @app.route("/blockchain")
 @login_required
 def blockchain_view(user):
-    chain_valid, issues, block_checks = verify_blockchain()
-    query = Block.query
+    chain_valid, issues, block_checks, all_blocks = verify_blockchain_with_blocks()
 
     action_filter = request.args.get("action", "").strip()
     filename_filter = request.args.get("filename", "").strip()
     actor_filter = request.args.get("actor", "").strip()
 
-    if action_filter:
-        query = query.filter_by(action=action_filter)
-    if filename_filter:
-        query = query.filter(Block.filename.ilike(f"%{filename_filter}%"))
-    if actor_filter:
-        query = query.filter(Block.actor.ilike(f"%{actor_filter}%"))
+    fn_low = filename_filter.lower()
+    actor_low = actor_filter.lower()
+    blocks = []
+    for b in reversed(all_blocks):
+        if action_filter and b.action != action_filter:
+            continue
+        if fn_low and fn_low not in (b.filename or "").lower():
+            continue
+        if actor_low and actor_low not in (b.actor or "").lower():
+            continue
+        blocks.append(b)
 
-    blocks = query.order_by(Block.index.desc()).all()
-    all_actions = sorted(
-        {row[0] for row in db.session.query(Block.action).distinct().all()}
-    )
-    all_hashes = [
-        row[0]
-        for row in db.session.query(Block.block_hash).order_by(Block.index.asc()).all()
-    ]
-    merkle_root = compute_merkle_root(all_hashes)
+    all_actions = sorted({b.action for b in all_blocks})
+    merkle_root = compute_merkle_root([b.block_hash for b in all_blocks])
 
     return render_template(
         "blockchain.html",
         user=user,
         blocks=blocks,
-        total_blocks=Block.query.count(),
+        total_blocks=len(all_blocks),
         chain_valid=chain_valid,
         issues=issues,
         block_checks=block_checks,
@@ -2188,8 +2412,7 @@ def api_blockchain():
     if "user" not in session:
         return jsonify({"error": "Authentication required"}), 401
 
-    chain_valid, issues, block_checks = verify_blockchain()
-    blocks = Block.query.order_by(Block.index.asc()).all()
+    chain_valid, issues, block_checks, blocks = verify_blockchain_with_blocks()
     merkle_root = compute_merkle_root([b.block_hash for b in blocks])
     return jsonify(
         {
@@ -2222,11 +2445,8 @@ def api_blockchain_verify():
     if "user" not in session:
         return jsonify({"error": "Authentication required"}), 401
 
-    chain_valid, issues, block_checks = verify_blockchain()
-    all_hashes = [
-        row[0]
-        for row in db.session.query(Block.block_hash).order_by(Block.index.asc()).all()
-    ]
+    chain_valid, issues, block_checks, blocks = verify_blockchain_with_blocks()
+    all_hashes = [b.block_hash for b in blocks]
     return jsonify(
         {
             "valid": chain_valid,
@@ -2244,8 +2464,8 @@ def api_security_status():
     user = get_current_user()
     if not user:
         return jsonify({"error": "Authentication required"}), 401
-    chain_valid, chain_issues, _ = verify_blockchain()
-    posture = compute_security_posture(user, chain_valid, chain_issues)
+    chain_valid, chain_issues, _, blocks = verify_blockchain_with_blocks()
+    posture = compute_security_posture(user, chain_valid, chain_issues, blocks=blocks)
     return jsonify(
         {
             "score": posture["score"],
@@ -2292,4 +2512,4 @@ if __name__ == "__main__":
     host = os.getenv("FLASK_HOST", "0.0.0.0")
     port = int(os.getenv("FLASK_PORT", "5000"))
     debug = os.getenv("FLASK_DEBUG", "0") == "1"
-    app.run(host=host, port=port, debug=debug)
+    app.run(host=host, port=port, debug=debug, threaded=True)

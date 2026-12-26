@@ -12,48 +12,69 @@
     });
   }
 
-  // 2. Subtle Sky-Blue Encrypted Mesh Network Canvas
+  // 2. Ultra-Lightweight Light-Sky Encrypted Mesh Canvas (throttled & auto-paused)
   function initCyberMesh() {
     const canvas = document.getElementById("cyber-canvas");
     if (!canvas) return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { alpha: true });
+    if (!ctx) return;
     let width = 0;
     let height = 0;
     let nodes = [];
     let packets = [];
+    let rafId = null;
+    let lastFrame = 0;
+    const FRAME_INTERVAL = 42; // ~24 fps keeps background smooth with minimal CPU/GPU load
     const pointer = { x: -999, y: -999 };
 
     function resize() {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      // Use CSS-pixel resolution (dpr=1) for soft background mesh: 4x fewer pixels on HiDPI
       width = window.innerWidth;
       height = window.innerHeight;
-      canvas.width = width * dpr;
-      canvas.height = height * dpr;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      canvas.width = width;
+      canvas.height = height;
 
-      const count = width < 768 ? 22 : 42;
+      const count = width < 768 ? 14 : 24;
       nodes = Array.from({ length: count }, () => ({
         x: Math.random() * width,
         y: Math.random() * height,
-        vx: (Math.random() - 0.5) * 0.35,
-        vy: (Math.random() - 0.5) * 0.35,
-        r: Math.random() * 2.2 + 1.4,
+        vx: (Math.random() - 0.5) * 0.4,
+        vy: (Math.random() - 0.5) * 0.4,
+        r: Math.random() * 1.8 + 1.3,
       }));
       packets = [];
     }
 
-    window.addEventListener("resize", resize);
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(resize, 150);
+    }, { passive: true });
     window.addEventListener("pointermove", (e) => {
       pointer.x = e.clientX;
       pointer.y = e.clientY;
-    });
+    }, { passive: true });
     resize();
 
-    function tick() {
+    function tick(now) {
+      if (document.hidden) {
+        rafId = null;
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+      if (now - lastFrame < FRAME_INTERVAL) return;
+      lastFrame = now;
+
       ctx.clearRect(0, 0, width, height);
-      const maxDist = width < 768 ? 115 : 155;
+      const maxDist = width < 768 ? 115 : 150;
+      const maxDistSq = maxDist * maxDist;
+
+      // Batch mesh edges in a single lightweight stroke
+      ctx.strokeStyle = "rgba(114, 208, 251, 0.22)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
 
       for (let i = 0; i < nodes.length; i++) {
         const a = nodes[i];
@@ -66,59 +87,70 @@
           const b = nodes[j];
           const dx = a.x - b.x;
           const dy = a.y - b.y;
-          const dist = Math.hypot(dx, dy);
-          if (dist < maxDist) {
-            const alpha = (1 - dist / maxDist) * 0.22;
-            ctx.strokeStyle = `rgba(14, 165, 233, ${alpha.toFixed(3)})`;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
+          if (dx * dx + dy * dy < maxDistSq) {
             ctx.moveTo(a.x, a.y);
             ctx.lineTo(b.x, b.y);
-            ctx.stroke();
-
-            if (packets.length < 14 && Math.random() < 0.0025) {
-              packets.push({ a, b, t: 0, speed: 0.012 + Math.random() * 0.01 });
+            if (packets.length < 8 && Math.random() < 0.002) {
+              packets.push({ a, b, t: 0, speed: 0.018 + Math.random() * 0.012 });
             }
           }
         }
+      }
+      ctx.stroke();
 
-        // Pointer subtle link
-        const pDist = Math.hypot(a.x - pointer.x, a.y - pointer.y);
-        if (pDist < 140) {
-          ctx.strokeStyle = `rgba(2, 132, 199, ${((1 - pDist / 140) * 0.3).toFixed(3)})`;
-          ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(pointer.x, pointer.y);
-          ctx.stroke();
-        }
-
-        // Draw node
-        ctx.fillStyle = "rgba(2, 132, 199, 0.34)";
+      // Pointer subtle links in a single path
+      if (pointer.x > 0 && pointer.y > 0) {
+        ctx.strokeStyle = "rgba(70, 190, 246, 0.22)";
         ctx.beginPath();
+        for (let i = 0; i < nodes.length; i++) {
+          const a = nodes[i];
+          const pdx = a.x - pointer.x;
+          const pdy = a.y - pointer.y;
+          if (pdx * pdx + pdy * pdy < 16900) {
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(pointer.x, pointer.y);
+          }
+        }
+        ctx.stroke();
+      }
+
+      // Batch all nodes in one fill path
+      ctx.fillStyle = "rgba(114, 208, 251, 0.36)";
+      ctx.beginPath();
+      for (let i = 0; i < nodes.length; i++) {
+        const a = nodes[i];
+        ctx.moveTo(a.x + a.r, a.y);
         ctx.arc(a.x, a.y, a.r, 0, Math.PI * 2);
-        ctx.fill();
       }
+      ctx.fill();
 
-      // Draw encrypted data packets flowing along edges
-      for (let k = packets.length - 1; k >= 0; k--) {
-        const p = packets[k];
-        p.t += p.speed;
-        if (p.t >= 1) {
-          packets.splice(k, 1);
-          continue;
-        }
-        const px = p.a.x + (p.b.x - p.a.x) * p.t;
-        const py = p.a.y + (p.b.y - p.a.y) * p.t;
-        ctx.fillStyle = "rgba(14, 165, 233, 0.85)";
+      // Batch encrypted data packets in one fill path
+      if (packets.length) {
+        ctx.fillStyle = "rgba(70, 190, 246, 0.65)";
         ctx.beginPath();
-        ctx.arc(px, py, 2.6, 0, Math.PI * 2);
+        for (let k = packets.length - 1; k >= 0; k--) {
+          const p = packets[k];
+          p.t += p.speed;
+          if (p.t >= 1) {
+            packets.splice(k, 1);
+            continue;
+          }
+          const px = p.a.x + (p.b.x - p.a.x) * p.t;
+          const py = p.a.y + (p.b.y - p.a.y) * p.t;
+          ctx.moveTo(px + 2.3, py);
+          ctx.arc(px, py, 2.3, 0, Math.PI * 2);
+        }
         ctx.fill();
       }
-
-      requestAnimationFrame(tick);
     }
-    requestAnimationFrame(tick);
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && !rafId) {
+        lastFrame = 0;
+        rafId = requestAnimationFrame(tick);
+      }
+    });
+    rafId = requestAnimationFrame(tick);
   }
 
   // 3. Toast Helper & Copy-to-Clipboard

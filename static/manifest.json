@@ -4,8 +4,8 @@
   "description": "Zero-Trust AES-256-GCM + RSA-2048 Encrypted Cloud Storage with ECDSA-Signed Blockchain Audit Ledger",
   "start_url": "/dashboard",
   "display": "standalone",
-  "background_color": "#F4F9FF",
-  "theme_color": "#0284C7",
+  "background_color": "#F9FCFF",
+  "theme_color": "#72D0FB",
   "orientation": "portrait-primary",
   "icons": [
     {

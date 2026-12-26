@@ -27,7 +27,7 @@ class User(db.Model):
 
 class FileRecord(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    owner_username = db.Column(db.String(100), nullable=False)
+    owner_username = db.Column(db.String(100), nullable=False, index=True)
     filename = db.Column(db.String(255), nullable=False)
     storage_path = db.Column(db.String(500), nullable=False)
     storage_backend = db.Column(db.String(30), default="firebase", nullable=False)
@@ -46,11 +46,11 @@ class FileRecord(db.Model):
 
 class FilePermission(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    file_id = db.Column(db.Integer, db.ForeignKey("file_record.id"), nullable=False)
-    owner_username = db.Column(db.String(100), nullable=False)
-    shared_with = db.Column(db.String(100), nullable=False)
+    file_id = db.Column(db.Integer, db.ForeignKey("file_record.id"), nullable=False, index=True)
+    owner_username = db.Column(db.String(100), nullable=False, index=True)
+    shared_with = db.Column(db.String(100), nullable=False, index=True)
     # Status flow: AUTHORIZED -> KEY_REQUESTED -> APPROVED (or REVOKED)
-    status = db.Column(db.String(30), default="AUTHORIZED", nullable=False)
+    status = db.Column(db.String(30), default="AUTHORIZED", nullable=False, index=True)
     encrypted_key = db.Column(db.Text)
     updated_at = db.Column(db.String(40), default=utc_now_iso)
 
@@ -60,8 +60,8 @@ class SecureShareLink(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     token = db.Column(db.String(64), unique=True, nullable=False, index=True)
-    file_id = db.Column(db.Integer, db.ForeignKey("file_record.id"), nullable=False)
-    owner_username = db.Column(db.String(100), nullable=False)
+    file_id = db.Column(db.Integer, db.ForeignKey("file_record.id"), nullable=False, index=True)
+    owner_username = db.Column(db.String(100), nullable=False, index=True)
     passcode_hash = db.Column(db.String(200))
     max_downloads = db.Column(db.Integer, default=1, nullable=False)
     download_count = db.Column(db.Integer, default=0, nullable=False)
@@ -75,9 +75,9 @@ class Block(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     index = db.Column(db.Integer, unique=True, nullable=False)
     timestamp = db.Column(db.String(40), nullable=False)
-    action = db.Column(db.String(50), nullable=False)
-    actor = db.Column(db.String(100), nullable=False)
-    filename = db.Column(db.String(255), nullable=False)
+    action = db.Column(db.String(50), nullable=False, index=True)
+    actor = db.Column(db.String(100), nullable=False, index=True)
+    filename = db.Column(db.String(255), nullable=False, index=True)
     file_hash = db.Column(db.String(64), nullable=False)
     details = db.Column(db.String(500), default="")
     signature = db.Column(db.Text, nullable=False)

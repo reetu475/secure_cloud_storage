@@ -1,4 +1,5 @@
 import base64
+from functools import lru_cache
 import hashlib
 import os
 import secrets
@@ -9,6 +10,18 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 AES_GCM_MAGIC = b"VC2\x01"
 AES_GCM_NONCE_LEN = 12
+
+
+@lru_cache(maxsize=256)
+def _load_public_key(public_pem):
+    """Cache deserialized PEM public keys to avoid repeated ASN.1 parsing."""
+    return serialization.load_pem_public_key(public_pem.encode("utf-8"))
+
+
+@lru_cache(maxsize=256)
+def _load_private_key(private_pem):
+    """Cache deserialized PEM private keys to avoid repeated ASN.1 parsing."""
+    return serialization.load_pem_private_key(private_pem.encode("utf-8"), password=None)
 
 
 def sha256_hash(data):
@@ -56,7 +69,7 @@ def generate_rsa_keys():
 
 def rsa_encrypt_key(raw_key_bytes, public_pem):
     """Wrap a symmetric data-encryption key (DEK) with a user's RSA-2048 public key."""
-    public_key = serialization.load_pem_public_key(public_pem.encode("utf-8"))
+    public_key = _load_public_key(public_pem)
     encrypted = public_key.encrypt(
         raw_key_bytes,
         padding.OAEP(
@@ -70,9 +83,7 @@ def rsa_encrypt_key(raw_key_bytes, public_pem):
 
 def rsa_decrypt_key(encrypted_key_b64, private_pem):
     """Unwrap a symmetric DEK using a user's RSA-2048 private key."""
-    private_key = serialization.load_pem_private_key(
-        private_pem.encode("utf-8"), password=None
-    )
+    private_key = _load_private_key(private_pem)
     encrypted = base64.b64decode(encrypted_key_b64.encode("utf-8"))
     return private_key.decrypt(
         encrypted,
@@ -131,19 +142,25 @@ def generate_ecdsa_keys():
 
 def sign_message(message, private_pem):
     """Sign a canonical payload with an ECDSA private key and return base64 signature."""
-    private_key = serialization.load_pem_private_key(
-        private_pem.encode("utf-8"), password=None
-    )
+    private_key = _load_private_key(private_pem)
     signature = private_key.sign(message.encode("utf-8"), ec.ECDSA(hashes.SHA256()))
     return base64.b64encode(signature).decode("utf-8")
 
 
-def verify_signature(message, signature_b64, public_pem):
-    """Verify an ECDSA base64 signature against a payload and public key."""
+@lru_cache(maxsize=4096)
+def _verify_signature_cached(message, signature_b64, public_pem):
+    """Pure deterministic ECDSA verification cached by exact (payload, sig, pubkey)."""
     try:
-        public_key = serialization.load_pem_public_key(public_pem.encode("utf-8"))
+        public_key = _load_public_key(public_pem)
         signature = base64.b64decode(signature_b64.encode("utf-8"))
         public_key.verify(signature, message.encode("utf-8"), ec.ECDSA(hashes.SHA256()))
         return True
     except Exception:
         return False
+
+
+def verify_signature(message, signature_b64, public_pem):
+    """Verify an ECDSA base64 signature against a payload and public key."""
+    if not message or not signature_b64 or not public_pem:
+        return False
+    return _verify_signature_cached(message, signature_b64, public_pem)
